@@ -33,9 +33,22 @@ from zoneinfo import ZoneInfo
 import astral
 import yaml
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 
-from custom_components.hcl.curve import (
+
+def _namespace(name: str, path: Path) -> None:
+    """Make a package importable without running its __init__ (which needs HA)."""
+    if name not in sys.modules:
+        module = types.ModuleType(name)
+        module.__path__ = [str(path)]
+        sys.modules[name] = module
+
+
+_namespace("custom_components", ROOT / "custom_components")
+_namespace("custom_components.hcl", ROOT / "custom_components" / "hcl")
+
+from custom_components.hcl.curve import (  # noqa: E402
     Curve,
     CurveError,
     format_clock,
@@ -43,7 +56,7 @@ from custom_components.hcl.curve import (
     parse_clock,
     remap,
 )
-from custom_components.hcl.sun import AstralSun
+from custom_components.hcl.sun import AstralSun  # noqa: E402
 
 # Two smoothstep keyframes at center -/+ K * half_width follow AL's tanh ramp
 # (5 % at x1, 95 % at x2) within 3 % of the range.

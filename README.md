@@ -56,6 +56,47 @@ hcl:
   of the year; sun-based keyframes move with the seasons, so this is checked
   for a whole year at start-up.
 
+## Zones
+
+A zone is a set of lights that follow one curve.
+
+```yaml
+hcl:
+  zones:
+    living_room:
+      curve: living
+      lights: [light.living_room_ceiling, light.living_room_floor]
+      brightness_range: [1, 60]      # optional: map the curve's min..max here
+      kelvin_range: [2200, 3800]     # optional
+    dining_table:
+      curve: dining
+      lights: [light.dining_left, light.dining_right]
+      extra:
+        down_ratio: [number.dining_left_ratio, number.dining_right_ratio]
+      extra_when_off: true           # write extra channels while all lights are off
+```
+
+What HCL does with a light depends on what the light can do (`output`,
+default `auto`):
+
+- **`buffer`** (KNX lights, detected automatically): while the light is off,
+  HCL writes the next brightness and colour temperature to it, so it switches
+  on with them however it is switched on. HCL sends nothing at switch-on.
+- **`intercept`** (all other lights): lights such as Hue cannot store values
+  while off. HCL adds the zone's values to every `light.turn_on` or
+  `light.toggle` that switches such a light on without saying how. A light
+  switched on outside Home Assistant is corrected within a second.
+
+While a light is on, HCL moves it along the curve. If anyone changes it (wall
+dimmer, app, automation, a `light.turn_on` with its own brightness or colour),
+HCL leaves it alone **until it is switched off**. Changes are recognised by
+value: 8 seconds after a change HCL compares what the light reports with what
+it sent, so it works with KNX state telegrams, which carry no context.
+
+Extra channels (`number` or `input_number` entities) follow their curve
+channel while one of the zone's lights is on, and are written just before HCL
+switches a zone light on.
+
 ## Migrating from Adaptive Lighting
 
 `tools/al_to_hcl.py` turns an Adaptive Lighting YAML config into curves and
@@ -74,7 +115,7 @@ curve with `brightness_range` and `kelvin_range`.
 ## Development
 
 ```bash
-pip install pytest "astral>=2.2" pyyaml ruff
+pip install pytest-homeassistant-custom-component pyyaml ruff
 pytest -q
 ruff check . && ruff format --check .
 ```
