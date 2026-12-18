@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
+import voluptuous as vol
 from homeassistant.const import (
     ATTR_ENTITY_ID,
     ATTR_SUPPORTED_FEATURES,
@@ -46,12 +47,14 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import (
     async_call_later,
+    async_track_point_in_utc_time,
     async_track_state_change_event,
     async_track_time_interval,
 )
+from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from .config import Zone
+from .config import Adjustment, Zone
 from .const import (
     ADAPT_TRANSITION,
     BRIGHTNESS,
@@ -64,6 +67,9 @@ from .const import (
     OUTPUT_BUFFER,
     PREWRITE_DELAY,
     SETTLE_TIME,
+    STORAGE_KEY,
+    STORAGE_SAVE_DELAY,
+    STORAGE_VERSION,
     TOLERANCE,
     TOLERANCE_EXTRA,
     UPDATE_INTERVAL,
@@ -114,6 +120,9 @@ class ZoneState:
     extra_expected: dict[str, float] = field(default_factory=dict)
     extra_settle_until: dt.datetime | None = None
     extra_verify_unsub: CALLBACK_TYPE | None = None
+    override: Adjustment | None = None
+    override_expires: dt.datetime | None = None
+    override_unsub: CALLBACK_TYPE | None = None
 
 
 def light_values(state: State | None) -> dict[str, float]:
@@ -189,8 +198,56 @@ class HclController:
         self._unsubs: list[CALLBACK_TYPE] = []
         self._listeners: list[Callable[[], None]] = []
         self._started = False
+        self.night = False
+        self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
 
     # --- lifecycle ------------------------------------------------------------
+
+    async def async_load(self) -> None:
+        """Restore zone switches, overrides and night mode from the last run."""
+        data = await self._store.async_load() or {}
+        self.night = bool(data.get("night", False))
+        now = dt_util.utcnow()
+        for name, saved in data.get("zones", {}).items():
+            zone_state = self.zones.get(name)
+            if zone_state is None:
+                continue
+            zone_state.enabled = bool(saved.get("enabled", True))
+            override = saved.get("override")
+            if not override:
+                continue
+            expires = override.get("expires")
+            expires_at = dt_util.parse_datetime(expires) if expires else None
+            if expires_at is not None and expires_at <= now:
+                continue
+            adjustment = Adjustment.from_dict(override)
+            try:
+                zone_state.zone.check(adjustment)
+            except vol.Invalid as err:
+                _LOGGER.warning("Dropping saved override of %s: %s", name, err)
+                continue
+            self._set_override(zone_state, adjustment, expires_at)
+
+    @callback
+    def _save(self) -> None:
+        self._store.async_delay_save(self._data_to_save, STORAGE_SAVE_DELAY)
+
+    @callback
+    def _data_to_save(self) -> dict[str, Any]:
+        zones: dict[str, Any] = {}
+        for name, zone_state in self.zones.items():
+            saved: dict[str, Any] = {"enabled": zone_state.enabled}
+            if zone_state.override is not None:
+                saved["override"] = {
+                    **zone_state.override.as_dict(),
+                    "expires": (
+                        zone_state.override_expires.isoformat()
+                        if zone_state.override_expires
+                        else None
+                    ),
+                }
+            zones[name] = saved
+        return {"night": self.night, "zones": zones}
 
     async def async_start(self) -> None:
         """Detect outputs, subscribe to changes and bring every light in line."""
@@ -231,6 +288,9 @@ class HclController:
             if zone_state.extra_verify_unsub:
                 zone_state.extra_verify_unsub()
                 zone_state.extra_verify_unsub = None
+            if zone_state.override_unsub:
+                zone_state.override_unsub()
+                zone_state.override_unsub = None
         self._started = False
 
     @callback
@@ -258,9 +318,22 @@ class HclController:
 
     # --- zone control (used by entities and services) -------------------------
 
+    def adjustment(self, zone_name: str) -> Adjustment | None:
+        """Return what changes a zone's curve now: night mode, then override."""
+        zone_state = self.zones[zone_name]
+        adjustment = zone_state.zone.night if self.night else None
+        if zone_state.override is not None:
+            adjustment = (adjustment or Adjustment()).then(zone_state.override)
+        return adjustment
+
+    def night_active(self, zone_name: str) -> bool:
+        """Whether night mode changes this zone now."""
+        return self.night and self.zones[zone_name].zone.night is not None
+
     def target(self, zone_name: str, when: dt.datetime | None = None) -> dict[str, float]:
-        """Return a zone's curve values now (or at ``when``)."""
-        return self.zones[zone_name].zone.target(when or dt_util.now())
+        """Return a zone's values now (or at ``when``), with night mode and override."""
+        zone_state = self.zones[zone_name]
+        return zone_state.zone.target(when or dt_util.now(), self.adjustment(zone_name))
 
     async def async_set_enabled(self, zone_name: str, enabled: bool) -> None:
         """Switch HCL for a zone on or off."""
@@ -268,20 +341,89 @@ class HclController:
         if zone_state.enabled == enabled:
             return
         zone_state.enabled = enabled
+        self._save()
         self._notify()
         if enabled:
             await self._async_update_zone(zone_name, force=True)
 
+    async def async_set_night(self, night: bool) -> None:
+        """Switch night mode on or off for all zones that define it."""
+        if self.night == night:
+            return
+        self.night = night
+        self._save()
+        self._notify()
+        jobs = []
+        for name, zone_state in self.zones.items():
+            if zone_state.zone.night is not None:
+                jobs.extend(self._zone_jobs(name, force=True))
+        if jobs:
+            await asyncio.gather(*jobs)
+
+    async def async_set_override(
+        self,
+        zone_name: str,
+        adjustment: Adjustment,
+        *,
+        duration: dt.timedelta | None = None,
+        reset_manual: bool = False,
+    ) -> None:
+        """Change a zone's values until cleared or ``duration`` is over."""
+        zone_state = self.zones[zone_name]
+        zone_state.zone.check(adjustment)
+        expires = dt_util.utcnow() + duration if duration else None
+        self._set_override(zone_state, adjustment, expires)
+        self._save()
+        if reset_manual:
+            self._reset_manual(zone_state)
+        self._notify()
+        await self._async_update_zone(zone_name, force=True)
+
+    async def async_clear_override(self, zone_name: str) -> None:
+        """Let a zone follow its curve again."""
+        zone_state = self.zones[zone_name]
+        if zone_state.override is None:
+            return
+        self._set_override(zone_state, None, None)
+        self._save()
+        self._notify()
+        await self._async_update_zone(zone_name, force=True)
+
+    @callback
+    def _set_override(
+        self,
+        zone_state: ZoneState,
+        adjustment: Adjustment | None,
+        expires: dt.datetime | None,
+    ) -> None:
+        if zone_state.override_unsub:
+            zone_state.override_unsub()
+            zone_state.override_unsub = None
+        zone_state.override = adjustment
+        zone_state.override_expires = expires if adjustment is not None else None
+        if adjustment is not None and expires is not None:
+            name = zone_state.zone.name
+
+            async def expire(_now: dt.datetime) -> None:
+                zone_state.override_unsub = None
+                _LOGGER.debug("%s: override expired", name)
+                await self.async_clear_override(name)
+
+            zone_state.override_unsub = async_track_point_in_utc_time(self.hass, expire, expires)
+
     async def async_reset_manual(self, zone_name: str) -> None:
         """Let a zone's manually changed lights follow the curve again."""
-        zone_state = self.zones[zone_name]
+        self._reset_manual(self.zones[zone_name])
+        self._notify()
+        await self._async_update_zone(zone_name, force=True)
+
+    @callback
+    def _reset_manual(self, zone_state: ZoneState) -> None:
         zone_state.extra_manual = False
-        for tracker in self._zone_trackers(zone_name):
+        for tracker in self._zone_trackers(zone_state.zone.name):
             if tracker.mode == Mode.MANUAL:
                 tracker.mode = Mode.ADAPTIVE
                 tracker.expected = None
-        self._notify()
-        await self._async_update_zone(zone_name, force=True)
 
     # --- updates --------------------------------------------------------------------
 
@@ -295,6 +437,7 @@ class HclController:
             jobs.extend(self._zone_jobs(name, force=False))
         if jobs:
             await asyncio.gather(*jobs)
+        self._notify()  # targets moved
 
     async def _async_update_zone(self, zone_name: str, *, force: bool) -> None:
         jobs = self._zone_jobs(zone_name, force=force)
@@ -309,12 +452,12 @@ class HclController:
         if not zone_state.enabled:
             return []
         now_utc = dt_util.utcnow()
-        values = zone_state.zone.target(dt_util.now())
+        values = self.target(zone_name)
         jobs: list[Coroutine[Any, Any, None]] = []
         for tracker in self._zone_trackers(zone_name):
             if tracker.mode in (Mode.MANUAL, Mode.UNAVAILABLE):
                 continue
-            if tracker.settle_until is not None and now_utc < tracker.settle_until:
+            if not force and tracker.settle_until is not None and now_utc < tracker.settle_until:
                 continue
             if tracker.mode == Mode.OFF and not tracker.buffered:
                 continue
@@ -374,7 +517,7 @@ class HclController:
         )
         if not (any_on or zone.extra_when_off or force):
             return
-        values = zone.target(dt_util.now())
+        values = self.target(zone_name)
         calls = []
         for channel, entities in zone.extra.items():
             value = float(values[channel])
@@ -505,7 +648,7 @@ class HclController:
             if tracker.buffered:
                 self._schedule_prewrite(tracker, delay=None)
             return
-        values = self.zones[tracker.zone.name].zone.target(dt_util.now())
+        values = self.target(tracker.zone.name)
         expected = payload_values(light_payload(state, values))
         actual = light_values(state)
         close = all(
@@ -525,7 +668,7 @@ class HclController:
             tracker.prewrite_unsub = None
             if tracker.mode != Mode.OFF or not self.zones[tracker.zone.name].enabled:
                 return
-            values = self.zones[tracker.zone.name].zone.target(dt_util.now())
+            values = self.target(tracker.zone.name)
             await self._async_send(tracker, values)
 
         if tracker.prewrite_unsub:
@@ -600,7 +743,7 @@ class HclController:
             elif zone_state.enabled:
                 # switched on outside Home Assistant: correct it right away
                 tracker.settle_until = now + SETTLE_TIME
-                values = zone_state.zone.target(dt_util.now())
+                values = self.target(tracker.zone.name)
                 self.hass.async_create_task(
                     self._async_send(tracker, values, transition=EXTERNAL_ON_TRANSITION),
                     eager_start=True,

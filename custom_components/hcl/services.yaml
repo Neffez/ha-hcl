@@ -1,0 +1,47 @@
+set_override:
+  target:
+    entity:
+      integration: hcl
+      domain: switch
+      supported_features:
+        - 1
+  fields:
+    brightness:
+      selector:
+        number: {min: 0, max: 100, unit_of_measurement: "%"}
+    kelvin:
+      selector:
+        color_temp: {unit: kelvin, min: 1500, max: 6500}
+    brightness_range:
+      example: "[10, 60]"
+      selector:
+        object:
+    kelvin_range:
+      example: "[2700, 4000]"
+      selector:
+        object:
+    extra:
+      example: "{down_ratio: 70}"
+      selector:
+        object:
+    duration:
+      selector:
+        duration:
+    reset_manual:
+      default: false
+      selector:
+        boolean:
+clear_override:
+  target:
+    entity:
+      integration: hcl
+      domain: switch
+      supported_features:
+        - 1
+reset_manual:
+  target:
+    entity:
+      integration: hcl
+      domain: switch
+      supported_features:
+        - 1

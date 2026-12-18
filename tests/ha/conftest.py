@@ -165,4 +165,4 @@ async def advance(hass: HomeAssistant, freezer: Any, seconds: float) -> None:
     """Let time pass and run whatever is due."""
     freezer.tick(dt.timedelta(seconds=seconds))
     async_fire_time_changed(hass)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)

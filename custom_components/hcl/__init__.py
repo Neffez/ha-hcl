@@ -5,8 +5,9 @@ from __future__ import annotations
 import logging
 
 import voluptuous as vol
-from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, EVENT_HOMEASSISTANT_STOP
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import CoreState, Event, HomeAssistant, callback
+from homeassistant.helpers.discovery import async_load_platform
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
 
@@ -36,8 +37,11 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         return False
 
     controller = HclController(hass, zones)
+    await controller.async_load()
     interceptor = TurnOnInterceptor(hass, controller)
     hass.data[DOMAIN] = controller
+    for platform in (Platform.SWITCH, Platform.SENSOR):
+        hass.async_create_task(async_load_platform(hass, platform, DOMAIN, {}, config))
 
     async def start(_event: Event | None = None) -> None:
         interceptor.install()

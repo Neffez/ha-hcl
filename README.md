@@ -97,6 +97,55 @@ Extra channels (`number` or `input_number` entities) follow their curve
 channel while one of the zone's lights is on, and are written just before HCL
 switches a zone light on.
 
+## Night mode
+
+A zone can say what changes at night, with the same fields as an override:
+
+```yaml
+hcl:
+  zones:
+    hallway:
+      curve: living
+      lights: [light.hallway]
+      night:
+        brightness: 3          # or brightness_range: [1, 5] to keep the curve's shape
+        kelvin: 2200
+```
+
+`switch.hcl_night_mode` turns night mode on and off for all zones that define
+`night`; the others are not affected.
+
+## Entities and services
+
+For each zone:
+
+- `switch.hcl_<zone>`: HCL controls the zone. Its attributes show every
+  light's mode (`off`, `adaptive`, `manual`, `unavailable`), the manually
+  changed lights, the override and whether night mode applies.
+- `sensor.hcl_<zone>_brightness`, `sensor.hcl_<zone>_kelvin` and one sensor
+  per extra channel: what the zone's lights should be like now.
+
+Services, targeting zone switches:
+
+- `hcl.set_override`: change a zone until cleared, or for `duration`. Fixed
+  values (`brightness`, `kelvin`, `extra: {channel: value}`) or other ranges
+  (`brightness_range`, `kelvin_range`), which keep the curve's shape. With
+  `reset_manual: true` manually changed lights follow too. An override applies
+  on top of night mode.
+- `hcl.clear_override`: follow the curve again.
+- `hcl.reset_manual`: let manually changed lights follow the curve again.
+
+```yaml
+# more light on the kitchen island while cooking
+- action: hcl.set_override
+  target:
+    entity_id: switch.hcl_kitchen_island
+  data:
+    brightness_range: [10, 60]
+```
+
+Zone switches, overrides and night mode survive a restart.
+
 ## Migrating from Adaptive Lighting
 
 `tools/al_to_hcl.py` turns an Adaptive Lighting YAML config into curves and

@@ -12,15 +12,18 @@ from homeassistant.helpers import config_validation as cv
 
 from .const import (
     BRIGHTNESS,
+    CONF_BRIGHTNESS,
     CONF_BRIGHTNESS_RANGE,
     CONF_CURVE,
     CONF_CURVES,
     CONF_EXTRA,
     CONF_EXTRA_WHEN_OFF,
     CONF_INTERPOLATION,
+    CONF_KELVIN,
     CONF_KELVIN_RANGE,
     CONF_KEYFRAMES,
     CONF_LIGHTS,
+    CONF_NIGHT,
     CONF_OUTPUT,
     CONF_ZONES,
     DOMAIN,
@@ -63,6 +66,15 @@ def _curve(value: Any) -> dict[str, Any]:
     )(value)
 
 
+# Changes a zone's curve: fixed values or other ranges, per channel.
+ADJUSTMENT_FIELDS = {
+    vol.Optional(CONF_BRIGHTNESS): vol.All(vol.Coerce(float), vol.Range(0, 100)),
+    vol.Optional(CONF_KELVIN): vol.All(vol.Coerce(float), vol.Range(1000, 12000)),
+    vol.Optional(CONF_BRIGHTNESS_RANGE): _range(0, 100),
+    vol.Optional(CONF_KELVIN_RANGE): _range(1000, 12000),
+    vol.Optional(CONF_EXTRA): {cv.slug: vol.Coerce(float)},
+}
+
 ZONE_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_CURVE): cv.slug,
@@ -72,6 +84,7 @@ ZONE_SCHEMA = vol.Schema(
         vol.Optional(CONF_EXTRA, default={}): {cv.slug: cv.entity_ids},
         vol.Optional(CONF_EXTRA_WHEN_OFF, default=False): cv.boolean,
         vol.Optional(CONF_OUTPUT, default=OUTPUT_AUTO): vol.In(OUTPUTS),
+        vol.Optional(CONF_NIGHT): vol.All(vol.Schema(ADJUSTMENT_FIELDS), vol.Length(min=1)),
     }
 )
 
@@ -88,6 +101,57 @@ CONFIG_SCHEMA = vol.Schema(
 )
 
 
+@dataclass(frozen=True)
+class Adjustment:
+    """Fixed values or other ranges for some channels of a zone."""
+
+    values: Mapping[str, float] = field(default_factory=dict)
+    ranges: Mapping[str, tuple[float, float]] = field(default_factory=dict)
+
+    @classmethod
+    def from_config(cls, conf: Mapping[str, Any]) -> Adjustment:
+        """Create from ADJUSTMENT_FIELDS data."""
+        values = dict(conf.get(CONF_EXTRA, {}))
+        ranges = {}
+        for key, channel in ((CONF_BRIGHTNESS, BRIGHTNESS), (CONF_KELVIN, KELVIN)):
+            if key in conf:
+                values[channel] = float(conf[key])
+        for key, channel in ((CONF_BRIGHTNESS_RANGE, BRIGHTNESS), (CONF_KELVIN_RANGE, KELVIN)):
+            if key in conf:
+                ranges[channel] = (float(conf[key][0]), float(conf[key][1]))
+        return cls(values, ranges)
+
+    def as_dict(self) -> dict[str, Any]:
+        """Return a JSON-friendly form (for storage and attributes)."""
+        return {
+            "values": dict(self.values),
+            "ranges": {channel: list(pair) for channel, pair in self.ranges.items()},
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Adjustment:
+        """Inverse of ``as_dict``."""
+        return cls(
+            {channel: float(value) for channel, value in data.get("values", {}).items()},
+            {channel: (float(p[0]), float(p[1])) for channel, p in data.get("ranges", {}).items()},
+        )
+
+    @property
+    def channels(self) -> set[str]:
+        """The channels this adjustment changes."""
+        return set(self.values) | set(self.ranges)
+
+    def then(self, other: Adjustment | None) -> Adjustment:
+        """Apply ``other`` on top: each channel it changes is taken from it."""
+        if other is None:
+            return self
+        changed = other.channels
+        return Adjustment(
+            {**{c: v for c, v in self.values.items() if c not in changed}, **other.values},
+            {**{c: r for c, r in self.ranges.items() if c not in changed}, **other.ranges},
+        )
+
+
 @dataclass
 class Zone:
     """A group of lights that follow one curve."""
@@ -99,16 +163,35 @@ class Zone:
     extra: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     extra_when_off: bool = False
     output: str = OUTPUT_AUTO
+    night: Adjustment | None = None
 
-    def target(self, when: dt.datetime) -> dict[str, float]:
+    def target(self, when: dt.datetime, adjustment: Adjustment | None = None) -> dict[str, float]:
         """Return every channel's value at ``when``, remapped to this zone."""
         values = self.curve.evaluate(when)
-        for channel, target_range in self.ranges.items():
+        ranges = dict(self.ranges)
+        if adjustment is not None:
+            for channel in adjustment.values:
+                ranges.pop(channel, None)
+            ranges.update(adjustment.ranges)
+        for channel, target_range in ranges.items():
             if channel in values:
                 values[channel] = remap(
                     values[channel], self.curve.channel_range(channel), target_range
                 )
+        if adjustment is not None:
+            values.update(adjustment.values)
         return values
+
+    def check(self, adjustment: Adjustment) -> None:
+        """Raise vol.Invalid if ``adjustment`` does not fit this zone."""
+        for channel in adjustment.ranges:
+            if channel not in self.curve.channels:
+                msg = f"zone {self.name}: curve '{self.curve.name}' has no {channel} to remap"
+                raise vol.Invalid(msg)
+        for channel in adjustment.values:
+            if channel not in (BRIGHTNESS, KELVIN) and channel not in self.extra:
+                msg = f"zone {self.name} has no extra channel '{channel}'"
+                raise vol.Invalid(msg)
 
 
 def build_zones(
@@ -152,7 +235,7 @@ def build_zones(
             if channel not in curve.channels:
                 msg = f"zone {name}: curve '{curve.name}' has no channel '{channel}'"
                 raise vol.Invalid(msg)
-        zones[name] = Zone(
+        zone = Zone(
             name=name,
             curve=curve,
             lights=tuple(raw[CONF_LIGHTS]),
@@ -161,4 +244,8 @@ def build_zones(
             extra_when_off=raw[CONF_EXTRA_WHEN_OFF],
             output=raw[CONF_OUTPUT],
         )
+        if CONF_NIGHT in raw:
+            zone.night = Adjustment.from_config(raw[CONF_NIGHT])
+            zone.check(zone.night)
+        zones[name] = zone
     return zones

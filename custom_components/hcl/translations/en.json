@@ -1,0 +1,25 @@
+{
+  "services": {
+    "set_override": {
+      "name": "Set override",
+      "description": "Changes a zone's values until cleared or for a while, e.g. more light while cooking.",
+      "fields": {
+        "brightness": {"name": "Brightness", "description": "Fixed brightness in %, instead of the curve."},
+        "kelvin": {"name": "Color temperature", "description": "Fixed color temperature in kelvin, instead of the curve."},
+        "brightness_range": {"name": "Brightness range", "description": "Follow the curve, but within [low, high] %."},
+        "kelvin_range": {"name": "Color temperature range", "description": "Follow the curve, but within [low, high] K."},
+        "extra": {"name": "Extra channels", "description": "Fixed values for extra channels, e.g. {down_ratio: 70}."},
+        "duration": {"name": "Duration", "description": "Clear the override after this time. Without it, the override stays until cleared."},
+        "reset_manual": {"name": "Reset manual", "description": "Also take back lights that were changed by hand."}
+      }
+    },
+    "clear_override": {
+      "name": "Clear override",
+      "description": "Lets a zone follow its curve again."
+    },
+    "reset_manual": {
+      "name": "Reset manual changes",
+      "description": "Lets a zone's lights that were changed by hand follow the curve again."
+    }
+  }
+}

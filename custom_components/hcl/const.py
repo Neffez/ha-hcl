@@ -18,6 +18,19 @@ CONF_KELVIN_RANGE: Final = "kelvin_range"
 CONF_EXTRA: Final = "extra"
 CONF_EXTRA_WHEN_OFF: Final = "extra_when_off"
 CONF_OUTPUT: Final = "output"
+CONF_NIGHT: Final = "night"
+CONF_BRIGHTNESS: Final = "brightness"
+CONF_KELVIN: Final = "kelvin"
+CONF_DURATION: Final = "duration"
+CONF_RESET_MANUAL: Final = "reset_manual"
+
+SERVICE_SET_OVERRIDE: Final = "set_override"
+SERVICE_CLEAR_OVERRIDE: Final = "clear_override"
+SERVICE_RESET_MANUAL: Final = "reset_manual"
+
+STORAGE_KEY: Final = DOMAIN
+STORAGE_VERSION: Final = 1
+STORAGE_SAVE_DELAY: Final = 5
 
 OUTPUT_AUTO: Final = "auto"
 OUTPUT_BUFFER: Final = "buffer"
