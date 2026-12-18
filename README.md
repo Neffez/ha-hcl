@@ -1,0 +1,83 @@
+# Human Centric Lighting (HCL) for Home Assistant
+
+A lightweight custom integration that follows the course of the day with colour
+temperature and brightness, built for KNX/DALI lights first.
+
+> **Status: work in progress.** The curve model and the Adaptive Lighting
+> translator are done; the controller, entities and services follow.
+
+## Why another one?
+
+[Adaptive Lighting](https://github.com/basnijholt/adaptive-lighting) can do far
+more, but it fits KNX/DALI gateways poorly:
+
+- **Pre-set while off.** A KNX/DALI gateway with *switch-on behaviour = last
+  value* accepts brightness and colour temperature while the light is off and
+  switches on with them. HCL keeps that buffer current, so a wall switch turns
+  the light on with the right values and nothing is sent at switch-on.
+- **Manual control until off.** Any change that HCL did not send pauses the
+  light until it is switched off. Detection compares values, not contexts:
+  KNX feedback telegrams never carry Home Assistant's context.
+- **No polling.** KNX reports state changes on its own.
+- **Readable curves.** A day is a list of keyframes instead of ramp
+  parameters.
+
+Lights without such a buffer (Hue, WiZ) get their values with the
+`light.turn_on` call that switches them on.
+
+## Curves
+
+A curve is a list of keyframes: *at this time, the light should be like this*.
+
+```yaml
+hcl:
+  curves:
+    living:
+      keyframes:
+        - {at: "06:30", kelvin: 2200, brightness: 10}
+        - {at: "08:30", kelvin: 4000, brightness: 50}
+        - {at: "sunset", earliest: "17:30", latest: "20:00", kelvin: 3500, brightness: 50}
+        - {at: "21:00", kelvin: 2400, brightness: 35}
+        - {at: "23:00", kelvin: 1800, brightness: 10}
+```
+
+- **`at`**: a clock time (`"07:30"`) or `sunrise`, `sunset`, `noon` (solar
+  noon) with an optional offset (`"sunset+1:00"`, `"sunrise-0:30"`).
+- **`earliest` / `latest`**: keep a sun-based keyframe within clock times. A
+  limit means the occurrence nearest to the keyframe, so `latest: "01:00"` on
+  a late evening keyframe is 01:00 of the following night.
+- **Values**: `kelvin`, `brightness` (%) and any extra channel, such as
+  `down_ratio` for a dual-head light. A keyframe may set only some channels;
+  each channel blends between the keyframes that set it.
+- **Blending**: `smooth` (default) is a monotone cubic curve: it eases in and
+  out at turning points, never overshoots and does not pause at keyframes on a
+  steady rise. `interpolation: linear` uses straight lines.
+- **Validation**: each channel's keyframes must keep their order on every day
+  of the year; sun-based keyframes move with the seasons, so this is checked
+  for a whole year at start-up.
+
+## Migrating from Adaptive Lighting
+
+`tools/al_to_hcl.py` turns an Adaptive Lighting YAML config into curves and
+zones and compares both over a year:
+
+```bash
+python tools/al_to_hcl.py adaptive_lighting.yaml --lat 51.0 --lon 10.0 \
+  --tz Europe/Berlin \
+  --al-source path/to/adaptive-lighting/custom_components/adaptive_lighting \
+  --out hcl.yaml --report report.md
+```
+
+Entries with the same timing share a curve; zones with other ranges remap the
+curve with `brightness_range` and `kelvin_range`.
+
+## Development
+
+```bash
+pip install pytest "astral>=2.2" pyyaml ruff
+pytest -q
+ruff check . && ruff format --check .
+```
+
+`custom_components/hcl/curve.py` has no Home Assistant imports and is fully
+unit tested.
