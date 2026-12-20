@@ -9,11 +9,13 @@ import pytest
 from homeassistant.components.light import (
     ATTR_BRIGHTNESS,
     ATTR_COLOR_TEMP_KELVIN,
+    ATTR_HS_COLOR,
     ColorMode,
     LightEntity,
     LightEntityFeature,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import (
     MockModule,
@@ -38,18 +40,21 @@ CURVE = [
 class FakeLight(LightEntity):
     """A colour temperature light.
 
-    ``buffered`` behaves like a KNX/DALI gateway: values sent while it is off
-    are stored and used at the next switch-on, without switching it on.
-    Otherwise it behaves like Hue: any turn_on switches it on.
+    ``buffered`` behaves like a KNX/DALI gateway set to "Einschalten mit
+    Dimmobjekt": values sent while it is off are stored and used at the next
+    switch-on, without switching it on. With ``keeps_brightness=False`` it is
+    set to "Nein" and drops a brightness sent while off (colour temperature is
+    kept: "Behalte letzten Objektwert").
+    Otherwise it behaves like Hue: any turn_on switches it on, and it can show
+    colours.
     """
 
     _attr_should_poll = False
     _attr_color_mode = ColorMode.COLOR_TEMP
-    _attr_supported_color_modes = frozenset({ColorMode.COLOR_TEMP})
     _attr_min_color_temp_kelvin = 2700
     _attr_max_color_temp_kelvin = 6500
 
-    def __init__(self, name: str, *, buffered: bool) -> None:
+    def __init__(self, name: str, *, buffered: bool, keeps_brightness: bool = True) -> None:
         """Create the light, off, at 50 % and 3000 K."""
         self._attr_name = name
         self._attr_unique_id = name
@@ -57,17 +62,29 @@ class FakeLight(LightEntity):
         self._attr_brightness = 128
         self._attr_color_temp_kelvin = 3000
         self.buffered = buffered
+        self.keeps_brightness = keeps_brightness
+        self.fail = False
         self.calls: list[dict[str, Any]] = []
-        if not buffered:
+        if buffered:
+            self._attr_supported_color_modes = {ColorMode.COLOR_TEMP}
+        else:
+            self._attr_supported_color_modes = {ColorMode.COLOR_TEMP, ColorMode.HS}
             self._attr_supported_features = LightEntityFeature.TRANSITION
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Handle a turn_on from Home Assistant."""
+        if self.fail:
+            msg = f"{self.name} does not answer"
+            raise HomeAssistantError(msg)
         # Home Assistant still adds mireds for old integrations
         self.calls.append({k: v for k, v in kwargs.items() if k != "color_temp"})
         has_values = ATTR_BRIGHTNESS in kwargs or ATTR_COLOR_TEMP_KELVIN in kwargs
-        self._store(kwargs)
-        if not (self.buffered and not self._attr_is_on and has_values):
+        if self.buffered and not self._attr_is_on and has_values:
+            if not self.keeps_brightness:
+                kwargs = {k: v for k, v in kwargs.items() if k != ATTR_BRIGHTNESS}
+            self._store(kwargs)  # stays off
+        else:
+            self._store(kwargs)
             self._attr_is_on = True
         self.async_write_ha_state()
 
@@ -81,6 +98,12 @@ class FakeLight(LightEntity):
             self._attr_brightness = values[ATTR_BRIGHTNESS]
         if ATTR_COLOR_TEMP_KELVIN in values:
             self._attr_color_temp_kelvin = values[ATTR_COLOR_TEMP_KELVIN]
+            self._attr_color_mode = ColorMode.COLOR_TEMP
+            self._attr_hs_color = None
+        if ATTR_HS_COLOR in values:
+            self._attr_hs_color = values[ATTR_HS_COLOR]
+            self._attr_color_mode = ColorMode.HS
+            self._attr_color_temp_kelvin = None
 
     def physical(self, *, on: bool | None = None, **values: Any) -> None:
         """Simulate a wall switch or dimmer (no Home Assistant context)."""
@@ -96,6 +119,7 @@ class Lights:
     def __init__(self) -> None:
         """Create the lights."""
         self.knx = {name: FakeLight(name, buffered=True) for name in ("kitchen", "hall")}
+        self.knx["stairs"] = FakeLight("stairs", buffered=True, keeps_brightness=False)
         self.hue = {name: FakeLight(name, buffered=False) for name in ("lamp", "dining")}
 
     def __getitem__(self, name: str) -> FakeLight:
@@ -130,16 +154,25 @@ async def lights(hass: HomeAssistant, freezer: Any) -> Lights:
     assert await async_setup_component(
         hass,
         "input_number",
-        {"input_number": {"ratio": {"min": 0, "max": 100, "step": 1, "initial": 50}}},
+        {
+            "input_number": {
+                "ratio": {"min": 0, "max": 100, "step": 1, "initial": 50},
+                "ratio_b": {"min": 0, "max": 50, "step": 1, "initial": 50},
+            }
+        },
     )
     await hass.async_block_till_done()
     return found
 
 
 def hcl_config(**zone_overrides: Any) -> dict[str, Any]:
-    """Return a config with a KNX zone and a Hue zone."""
+    """Return a config with a KNX zone and a Hue zone (and any zones added)."""
     zones: dict[str, Any] = {
-        "kitchen": {"curve": "day", "lights": ["light.kitchen", "light.hall"]},
+        "kitchen": {
+            "curve": "day",
+            "lights": ["light.kitchen", "light.hall"],
+            "output": "buffer",
+        },
         "dining": {
             "curve": "day",
             "lights": ["light.lamp", "light.dining"],
@@ -148,7 +181,7 @@ def hcl_config(**zone_overrides: Any) -> dict[str, Any]:
         },
     }
     for zone, override in zone_overrides.items():
-        zones[zone] = {**zones[zone], **override}
+        zones[zone] = {**zones.get(zone, {}), **override}
     return {
         DOMAIN: {"curves": {"day": {"interpolation": "linear", "keyframes": CURVE}}, "zones": zones}
     }

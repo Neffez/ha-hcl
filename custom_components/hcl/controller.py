@@ -3,7 +3,8 @@
 Each light is in one of four modes:
 
 * ``off``: a buffered light (KNX/DALI) gets its next values written while it
-  is off, so it switches on with them; other lights wait.
+  is off, so it switches on with them; other lights get them in the call that
+  switches them on (see intercept.py).
 * ``adaptive``: the light is on and follows the curve.
 * ``manual``: someone changed the light; it is left alone until it is off.
 * ``unavailable``: nothing is sent.
@@ -44,7 +45,6 @@ from homeassistant.core import (
     callback,
 )
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import (
     async_call_later,
     async_track_point_in_utc_time,
@@ -57,13 +57,13 @@ from homeassistant.util import dt as dt_util
 from .config import Adjustment, Zone
 from .const import (
     ADAPT_TRANSITION,
+    ADOPT_STEP,
+    ADOPT_WINDOW,
     BRIGHTNESS,
-    BUFFER_PLATFORMS,
     EXTERNAL_ON_TRANSITION,
     KELVIN,
     MIN_CHANGE,
     MIN_CHANGE_EXTRA,
-    OUTPUT_AUTO,
     OUTPUT_BUFFER,
     PREWRITE_DELAY,
     SETTLE_TIME,
@@ -97,9 +97,11 @@ class LightTracker:
 
     entity_id: str
     zone: Zone
-    buffered: bool = False
+    # Channels written while the light is off; empty: the light gets its values
+    # when it is switched on.
+    prewrite: frozenset[str] = frozenset()
     mode: Mode = Mode.UNAVAILABLE
-    # What HCL sent last, in the light's own units (brightness %, kelvin).
+    # What the light got last from HCL, in its own units (brightness %, kelvin).
     expected: dict[str, float] | None = None
     settle_until: dt.datetime | None = None
     verify_unsub: CALLBACK_TYPE | None = None
@@ -117,6 +119,8 @@ class ZoneState:
     zone: Zone
     enabled: bool = True
     extra_manual: bool = False
+    # Curve value last written per channel, and the value each entity got.
+    extra_sent: dict[str, float] = field(default_factory=dict)
     extra_expected: dict[str, float] = field(default_factory=dict)
     extra_settle_until: dt.datetime | None = None
     extra_verify_unsub: CALLBACK_TYPE | None = None
@@ -137,8 +141,17 @@ def light_values(state: State | None) -> dict[str, float]:
     return values
 
 
-def light_payload(state: State | None, values: dict[str, float]) -> dict[str, int]:
-    """Return light.turn_on data for ``values`` that the light supports."""
+def light_payload(
+    state: State | None,
+    values: dict[str, float],
+    channels: frozenset[str] | None = None,
+) -> dict[str, int]:
+    """Return light.turn_on data for ``values`` that the light supports.
+
+    ``channels`` limits the data to these channels.
+    """
+    if channels is not None:
+        values = {channel: value for channel, value in values.items() if channel in channels}
     attrs = state.attributes if state is not None else {}
     modes = set(attrs.get("supported_color_modes") or ())
     data: dict[str, int] = {}
@@ -162,6 +175,24 @@ def payload_values(payload: dict[str, int]) -> dict[str, float]:
     if "color_temp_kelvin" in payload:
         values[KELVIN] = float(payload["color_temp_kelvin"])
     return values
+
+
+def deviation(
+    expected: dict[str, float], actual: dict[str, float]
+) -> tuple[str, float | None, float] | None:
+    """Return the first channel where a light is not as expected, or None.
+
+    A colour temperature the light no longer reports (it was set to a colour)
+    is a deviation too.
+    """
+    for channel, value in expected.items():
+        if channel not in actual:
+            if channel == KELVIN:
+                return channel, None, value
+            continue
+        if abs(actual[channel] - value) > TOLERANCE[channel]:
+            return channel, actual[channel], value
+    return None
 
 
 def differs(
@@ -250,15 +281,11 @@ class HclController:
         return {"night": self.night, "zones": zones}
 
     async def async_start(self) -> None:
-        """Detect outputs, subscribe to changes and bring every light in line."""
-        registry = er.async_get(self.hass)
+        """Subscribe to changes and bring every light in line."""
         for tracker in self.lights.values():
-            output = tracker.zone.output
-            if output == OUTPUT_AUTO:
-                entry = registry.async_get(tracker.entity_id)
-                tracker.buffered = entry is not None and entry.platform in BUFFER_PLATFORMS
-            else:
-                tracker.buffered = output == OUTPUT_BUFFER
+            tracker.prewrite = (
+                tracker.zone.prewrite if tracker.zone.output == OUTPUT_BUFFER else frozenset()
+            )
         self._unsubs.append(
             async_track_state_change_event(self.hass, list(self.lights), self._on_light_state)
         )
@@ -459,16 +486,17 @@ class HclController:
                 continue
             if not force and tracker.settle_until is not None and now_utc < tracker.settle_until:
                 continue
-            if tracker.mode == Mode.OFF and not tracker.buffered:
+            channels = tracker.prewrite if tracker.mode == Mode.OFF else None
+            if channels is not None and not channels:
                 continue
             state = self.hass.states.get(tracker.entity_id)
-            new_expected = payload_values(light_payload(state, values))
+            new_expected = payload_values(light_payload(state, values, channels))
             if not new_expected:
                 continue
             if not force and not differs(tracker.expected, new_expected, MIN_CHANGE):
                 continue
             transition = ADAPT_TRANSITION if tracker.mode == Mode.ADAPTIVE else None
-            jobs.append(self._async_send(tracker, values, transition=transition))
+            jobs.append(self._async_send(tracker, values, transition=transition, channels=channels))
         if zone_state.zone.extra:
             jobs.append(self.async_apply_extras(zone_name, force=force))
         return jobs
@@ -479,12 +507,12 @@ class HclController:
         values: dict[str, float],
         *,
         transition: float | None = None,
+        channels: frozenset[str] | None = None,
     ) -> None:
         state = self.hass.states.get(tracker.entity_id)
-        payload = light_payload(state, values)
+        payload = light_payload(state, values, channels)
         if not payload:
             return
-        tracker.expected = payload_values(payload)
         data: dict[str, Any] = {ATTR_ENTITY_ID: tracker.entity_id, **payload}
         features = state.attributes.get(ATTR_SUPPORTED_FEATURES, 0) if state else 0
         if transition and features & _TRANSITION_FEATURE:
@@ -495,7 +523,10 @@ class HclController:
                 "light", "turn_on", data, blocking=True, context=self.new_context()
             )
         except HomeAssistantError as err:
+            # expected stays as it was, so the next update tries again
             _LOGGER.warning("Could not update %s: %s", tracker.entity_id, err)
+        else:
+            tracker.expected = payload_values(payload)
 
     # --- extra channels -------------------------------------------------------------
 
@@ -518,30 +549,28 @@ class HclController:
         if not (any_on or zone.extra_when_off or force):
             return
         values = self.target(zone_name)
-        calls = []
         for channel, entities in zone.extra.items():
             value = float(values[channel])
-            old = zone_state.extra_expected.get(channel)
+            old = zone_state.extra_sent.get(channel)
             if not force and old is not None and abs(old - value) < MIN_CHANGE_EXTRA:
                 continue
-            for entity_id in entities:
-                calls.append(self._async_set_number(zone_state, channel, entity_id, value))
-        if calls:
-            await asyncio.gather(*calls)
+            results = await asyncio.gather(
+                *(self._async_set_number(zone_state, entity_id, value) for entity_id in entities)
+            )
+            if all(results):
+                zone_state.extra_sent[channel] = value
 
-    async def _async_set_number(
-        self, zone_state: ZoneState, channel: str, entity_id: str, value: float
-    ) -> None:
+    async def _async_set_number(self, zone_state: ZoneState, entity_id: str, value: float) -> bool:
+        """Write ``value`` (rounded and clamped) to a number; return whether it worked."""
         state = self.hass.states.get(entity_id)
         if state is None or state.state in _GONE:
-            return
+            return False
         step = state.attributes.get("step") or 1
         value = round(value / step) * step
         if (low := state.attributes.get("min")) is not None:
             value = max(value, low)
         if (high := state.attributes.get("max")) is not None:
             value = min(value, high)
-        zone_state.extra_expected[channel] = value
         domain = entity_id.split(".", 1)[0]
         try:
             await self.hass.services.async_call(
@@ -553,6 +582,9 @@ class HclController:
             )
         except HomeAssistantError as err:
             _LOGGER.warning("Could not set %s: %s", entity_id, err)
+            return False
+        zone_state.extra_expected[entity_id] = value
+        return True
 
     @callback
     def _on_extra_state(self, event: Event[EventStateChangedData]) -> None:
@@ -573,10 +605,10 @@ class HclController:
         zone_state.extra_verify_unsub = None
         zone_state.extra_settle_until = None
         for channel, entities in zone_state.zone.extra.items():
-            expected = zone_state.extra_expected.get(channel)
-            if expected is None:
-                continue
             for entity_id in entities:
+                expected = zone_state.extra_expected.get(entity_id)
+                if expected is None:
+                    continue
                 state = self.hass.states.get(entity_id)
                 if state is None or state.state in _GONE:
                     continue
@@ -625,39 +657,54 @@ class HclController:
             return
         if not self.zones[tracker.zone.name].enabled:
             return
-        actual = light_values(self.hass.states.get(tracker.entity_id))
-        for channel, expected in tracker.expected.items():
-            if channel in actual and abs(actual[channel] - expected) > TOLERANCE[channel]:
-                _LOGGER.info(
-                    "%s changed by hand (%s %.0f instead of %.0f), "
-                    "leaving it alone until it is off",
-                    tracker.entity_id,
-                    channel,
-                    actual[channel],
-                    expected,
-                )
-                tracker.mode = Mode.MANUAL
-                self._notify()
-                return
+        state = self.hass.states.get(tracker.entity_id)
+        if state is None or state.state != STATE_ON:
+            return
+        found = deviation(tracker.expected, light_values(state))
+        if found is not None:
+            channel, actual, expected = found
+            _LOGGER.info(
+                "%s changed by hand (%s %s instead of %.0f), leaving it alone until it is off",
+                tracker.entity_id,
+                channel,
+                "not set" if actual is None else f"{actual:.0f}",
+                expected,
+            )
+            tracker.mode = Mode.MANUAL
+            self._notify()
 
     @callback
     def _adopt(self, tracker: LightTracker, state: State) -> None:
         """Take over a light whose history is unknown (start-up, reconnect)."""
         if state.state == STATE_OFF:
             tracker.mode = Mode.OFF
-            if tracker.buffered:
+            if tracker.prewrite:
                 self._schedule_prewrite(tracker, delay=None)
             return
-        values = self.target(tracker.zone.name)
-        expected = payload_values(light_payload(state, values))
+        # The curve went on while Home Assistant was down: the light follows it
+        # if it is where the curve was at some point in the last ADOPT_WINDOW.
+        now = dt_util.now()
+        steps = int(ADOPT_WINDOW / ADOPT_STEP)
+        samples = [
+            payload_values(
+                light_payload(state, self.target(tracker.zone.name, now - k * ADOPT_STEP))
+            )
+            for k in range(steps + 1)
+        ]
         actual = light_values(state)
-        close = all(
-            abs(actual[channel] - value) <= TOLERANCE[channel]
-            for channel, value in expected.items()
-            if channel in actual
-        )
+        close = True
+        for channel in samples[0]:
+            if channel not in actual:
+                close = channel != KELVIN  # set to a colour
+            else:
+                low = min(sample[channel] for sample in samples) - TOLERANCE[channel]
+                high = max(sample[channel] for sample in samples) + TOLERANCE[channel]
+                close = low <= actual[channel] <= high
+            if not close:
+                break
         tracker.mode = Mode.ADAPTIVE if close else Mode.MANUAL
-        tracker.expected = expected if close else None
+        # unknown what it got: the next update sends the current values
+        tracker.expected = None
 
     @callback
     def _schedule_prewrite(self, tracker: LightTracker, delay: dt.timedelta | None) -> None:
@@ -669,7 +716,7 @@ class HclController:
             if tracker.mode != Mode.OFF or not self.zones[tracker.zone.name].enabled:
                 return
             values = self.target(tracker.zone.name)
-            await self._async_send(tracker, values)
+            await self._async_send(tracker, values, channels=tracker.prewrite)
 
         if tracker.prewrite_unsub:
             tracker.prewrite_unsub()
@@ -721,7 +768,7 @@ class HclController:
             for light in zone_state.zone.lights
         ):
             zone_state.extra_manual = False
-        if tracker.buffered:
+        if tracker.prewrite:
             self._schedule_prewrite(tracker, PREWRITE_DELAY)
         self._notify()
 
@@ -736,18 +783,22 @@ class HclController:
         tracker.intercepted_until = None
         if explicit:
             tracker.mode = Mode.MANUAL
-        else:
-            tracker.mode = Mode.ADAPTIVE
-            if tracker.buffered or intercepted:
-                self._schedule_verify(tracker)
-            elif zone_state.enabled:
-                # switched on outside Home Assistant: correct it right away
-                tracker.settle_until = now + SETTLE_TIME
-                values = self.target(tracker.zone.name)
-                self.hass.async_create_task(
-                    self._async_send(tracker, values, transition=EXTERNAL_ON_TRANSITION),
-                    eager_start=True,
-                )
+            self._notify()
+            return
+        tracker.mode = Mode.ADAPTIVE
+        values = self.target(tracker.zone.name)
+        needed = set(payload_values(light_payload(self.hass.states.get(tracker.entity_id), values)))
+        if intercepted or needed <= tracker.prewrite:
+            # switched on with HCL's values
+            self._schedule_verify(tracker)
+        elif zone_state.enabled:
+            # switched on with values HCL could not set beforehand: correct it now
+            tracker.expected = None
+            tracker.settle_until = now + SETTLE_TIME
+            self.hass.async_create_task(
+                self._async_send(tracker, values, transition=EXTERNAL_ON_TRANSITION),
+                eager_start=True,
+            )
         self._notify()
 
     async def _async_initial_sync(self) -> None:

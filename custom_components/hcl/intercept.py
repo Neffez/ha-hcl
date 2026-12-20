@@ -1,6 +1,7 @@
 """Give lights without a buffer their values in the call that switches them on.
 
-Hue or WiZ lights cannot take values while they are off. So HCL wraps the
+Hue or WiZ lights (and KNX actuators that switch on with a brightness value)
+cannot take values while they are off. So HCL wraps the
 ``light.turn_on`` and ``light.toggle`` services: when a call would switch on
 such a light without saying how, HCL adds the zone's current brightness and
 colour temperature (and sets its extra channels first). A call that sets
@@ -122,7 +123,7 @@ class TurnOnInterceptor:
         managed = [
             entity_id
             for entity_id, tracker in trackers.items()
-            if not tracker.buffered
+            if not tracker.prewrite  # buffered lights switch on with their own values
             and self.controller.zones[tracker.zone.name].enabled
             and is_off(entity_id)
         ]
@@ -132,10 +133,12 @@ class TurnOnInterceptor:
         base = {key: value for key, value in call.data.items() if key not in _TARGET_KEYS}
         nested = _PARAMS in base
         groups: dict[tuple[str, tuple[tuple[str, int], ...]], list[str]] = {}
+        before: dict[str, dict[str, float] | None] = {}
         for entity_id in sorted(managed):
             tracker = trackers[entity_id]
             values = self.controller.target(tracker.zone.name)
             payload = light_payload(self.hass.states.get(entity_id), values)
+            before[entity_id] = tracker.expected
             tracker.expected = payload_values(payload) or None
             tracker.intercepted_until = now + INTERCEPT_WINDOW
             key = (tracker.zone.name, tuple(sorted(payload.items())))
@@ -148,7 +151,8 @@ class TurnOnInterceptor:
             else:
                 data = {**base, **dict(payload)}
             data[ATTR_ENTITY_ID] = entity_ids
-            dispatches.append(self._turn_on_zone(zone_name, self._copy(call, data)))
+            rollback = {entity_id: before[entity_id] for entity_id in entity_ids}
+            dispatches.append(self._turn_on_zone(zone_name, self._copy(call, data), rollback))
 
         rest = sorted(targets - set(managed))
         if rest:
@@ -159,9 +163,22 @@ class TurnOnInterceptor:
         )
         return dispatches
 
-    async def _turn_on_zone(self, zone_name: str, call: ServiceCall) -> None:
+    async def _turn_on_zone(
+        self,
+        zone_name: str,
+        call: ServiceCall,
+        rollback: dict[str, dict[str, float] | None],
+    ) -> None:
         await self.controller.async_apply_extras(zone_name, force=True)
-        await self._dispatch("turn_on", call)
+        try:
+            await self._dispatch("turn_on", call)
+        except Exception:
+            # the lights did not get the values
+            for entity_id, expected in rollback.items():
+                tracker = self.controller.lights[entity_id]
+                tracker.expected = expected
+                tracker.intercepted_until = None
+            raise
 
     @staticmethod
     def _copy(call: ServiceCall, data: dict[str, Any]) -> ServiceCall:

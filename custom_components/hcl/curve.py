@@ -341,7 +341,9 @@ class Curve:
     def _points(self, channel: str, day: dt.date) -> list[tuple[float, float]]:
         indices = self._indices[channel]
         points = []
-        for shift in (-1, 0, 1):
+        # Two days either side: a smooth curve needs two neighbours, and the
+        # last keyframe of the day before can lie after midnight.
+        for shift in (-2, -1, 0, 1, 2):
             times = self.resolve_day(day + dt.timedelta(days=shift))
             points.extend(
                 (times[i].timestamp(), self.keyframes[i].values[channel]) for i in indices
@@ -367,7 +369,7 @@ class Curve:
         if self.interpolation == "linear":
             return v0 + (v1 - v0) * fraction
         # Monotone cubic Hermite (Fritsch-Carlson). Neighbours always exist
-        # because the points cover the previous and the next day as well.
+        # because the points cover two days either side.
         d0 = _slope(points[pos - 2], points[pos - 1], points[pos])
         d1 = _slope(points[pos - 1], points[pos], points[pos + 1])
         u = fraction

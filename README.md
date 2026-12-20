@@ -76,16 +76,34 @@ hcl:
       extra_when_off: true           # write extra channels while all lights are off
 ```
 
-What HCL does with a light depends on what the light can do (`output`,
-default `auto`):
+How a zone's lights get their values is set with `output`:
 
-- **`buffer`** (KNX lights, detected automatically): while the light is off,
-  HCL writes the next brightness and colour temperature to it, so it switches
-  on with them however it is switched on. HCL sends nothing at switch-on.
-- **`intercept`** (all other lights): lights such as Hue cannot store values
-  while off. HCL adds the zone's values to every `light.turn_on` or
-  `light.toggle` that switches such a light on without saying how. A light
-  switched on outside Home Assistant is corrected within a second.
+- **`intercept`** (default; Hue, WiZ, most lights): HCL adds the zone's values
+  to every `light.turn_on` or `light.toggle` that switches such a light on
+  without saying how, so it comes on right. A light switched on outside Home
+  Assistant (its own app, a Hue dimmer) is corrected right away.
+- **`buffer`** (KNX/DALI gateways that keep values sent while off): while the
+  lights are off, HCL writes the next brightness and colour temperature to
+  them. Wall switches and presence detectors then switch them on with the right
+  values, without Home Assistant; if it is down, they come on with the values
+  written last. HCL sends nothing at switch-on.
+
+  Only use `buffer` where the device really stores values while off and does
+  not switch on with them. On an MDT DALI Control gateway set the group to
+  *Einschalten via Dimmen: Einschalten mit Dimmobjekt* (a brightness value does
+  not switch it on but is kept) and *Einschaltwert: letzter Wert*; the colour
+  temperature's *Verhalten beim Einschalten* stays at *Behalte letzten
+  Objektwert*. If a device keeps only the colour temperature, use
+  `prewrite: [kelvin]`: HCL writes that while the lights are off and corrects
+  the brightness right after they are switched on.
+
+```yaml
+    office:
+      curve: office
+      lights: [light.office]
+      output: buffer
+      prewrite: [brightness, kelvin]   # default for buffer
+```
 
 While a light is on, HCL moves it along the curve. If anyone changes it (wall
 dimmer, app, automation, a `light.turn_on` with its own brightness or colour),

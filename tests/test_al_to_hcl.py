@@ -99,3 +99,18 @@ def test_linear_mode():
     day = dt.date(2026, 12, 18)
     # linear from 1 % at 02:30 to 50 % at 07:30
     assert curve.value("brightness", at(day, 5)) == pytest.approx(25.5, abs=0.5)
+
+
+def test_lights_without_al_intercept_are_buffered():
+    entries = [
+        {"name": "HCL Buero", **BASE, "lights": ["light.knx"], "intercept": False},
+        {"name": "HCL Hue", **BASE, "lights": ["light.hue"]},
+    ]
+    drafts = al_to_hcl.translate(entries, SUN, TZ)
+    curves = {
+        d.name: Curve.parse(d.keyframes, SUN, TZ, interpolation=d.interpolation) for d in drafts
+    }
+    text = al_to_hcl.render_yaml(drafts, curves)
+    buero = text[text.index("    buero:") : text.index("    hue:")]
+    assert "output: buffer" in buero
+    assert "output" not in text[text.index("    hue:") :]

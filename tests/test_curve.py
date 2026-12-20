@@ -144,6 +144,27 @@ def test_wraps_over_midnight():
     assert curve.value("brightness", at(23, 59)) == pytest.approx(10 + 40 * smoothstep(119 / 480))
 
 
+def test_two_keyframes_with_the_last_after_midnight():
+    """Shortly after midnight the smooth curve still has the right neighbours."""
+    sun = FakeSun(sunset="21:30")
+    curve = make(
+        [
+            {"at": "07:00", "brightness": 100},
+            {"at": "sunset+3:00", "brightness": 10},  # 00:30 the next day
+        ],
+        sun,
+    )
+    # 00:15 lies between 100 (07:00 yesterday) and 10 (00:30). Both are turning
+    # points, so both slopes are 0 and the value follows 3u^2 - 2u^3 exactly.
+    u = 17.25 / 17.5
+    expected = 100 + (10 - 100) * (3 * u**2 - 2 * u**3)
+    assert curve.value("brightness", at(0, 15)) == pytest.approx(expected, abs=1e-6)
+    # after 00:30 it rises again towards 07:00, never below the keyframes
+    values = [curve.value("brightness", at(0, minute)) for minute in range(0, 60, 5)]
+    assert all(10 <= v <= 100 for v in values)
+    assert values.index(min(values)) == 6  # 00:30
+
+
 def test_sparse_channels_blend_independently():
     curve = make(
         [

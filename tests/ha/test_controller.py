@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import datetime as dt
 from typing import Any
 
 from homeassistant.core import HomeAssistant
 
 from custom_components.hcl.controller import Mode
 
-from .conftest import Lights, advance, setup_hcl
+from .conftest import NOON, Lights, advance, setup_hcl
 
 FULL = {"brightness": 255, "color_temp_kelvin": 5000}
 DINING = {"brightness": 153, "color_temp_kelvin": 5000}  # 60 % (range 10-60)
@@ -264,3 +265,163 @@ async def test_extra_channel_manual(hass: HomeAssistant, lights: Lights, freezer
     assert controller.zones["dining"].extra_manual
     await advance(hass, freezer, 3 * 3600)
     assert hass.states.get("input_number.ratio").state == "20.0"
+
+
+# --- output modes ---------------------------------------------------------------
+
+
+async def test_without_buffer_nothing_is_written_while_off(
+    hass: HomeAssistant, lights: Lights, freezer: Any
+) -> None:
+    """A KNX light is only written while off if its zone says output: buffer."""
+    controller = await setup_hcl(hass, kitchen={"output": "intercept"})
+    await advance(hass, freezer, 3600)
+    assert lights["kitchen"].calls == []
+    assert controller.lights["light.kitchen"].mode == Mode.OFF
+
+
+async def test_prewrite_kelvin_only(hass: HomeAssistant, lights: Lights, freezer: Any) -> None:
+    """A gateway that drops brightness while off gets only the colour temperature.
+
+    The brightness is corrected right after the light is switched on.
+    """
+    controller = await setup_hcl(
+        hass,
+        stairs={
+            "curve": "day",
+            "lights": ["light.stairs"],
+            "output": "buffer",
+            "prewrite": "kelvin",
+        },
+    )
+    stairs = lights["stairs"]
+    assert stairs.calls == [{"color_temp_kelvin": 5000}]
+    stairs.calls.clear()
+    stairs.physical(on=True)  # wall switch: last brightness (50 %), new colour temperature
+    await hass.async_block_till_done()
+    assert hass.states.get("light.stairs").attributes["color_temp_kelvin"] == 5000
+    assert stairs.calls == [FULL]
+    await advance(hass, freezer, 10)
+    assert controller.lights["light.stairs"].mode == Mode.ADAPTIVE
+
+
+async def test_prewrite_needs_buffer(hass: HomeAssistant, lights: Lights) -> None:
+    """prewrite without output: buffer is a config error."""
+    from homeassistant.setup import async_setup_component  # noqa: PLC0415
+
+    from .conftest import hcl_config  # noqa: PLC0415
+
+    config = hcl_config(dining={"prewrite": ["kelvin"]})
+    assert not await async_setup_component(hass, "hcl", config)
+
+
+# --- review fixes -----------------------------------------------------------------
+
+
+async def test_colour_set_on_adaptive_light_is_manual(
+    hass: HomeAssistant, lights: Lights, freezer: Any
+) -> None:
+    """Setting a colour leaves the light alone instead of turning it white again."""
+    controller = await setup_hcl(hass)
+    await turn_on(hass, "light.lamp")
+    await advance(hass, freezer, 10)
+    await turn_on(hass, "light.lamp", hs_color=[0, 100])  # the light is on: passed through
+    await advance(hass, freezer, 10)
+    assert controller.lights["light.lamp"].mode == Mode.MANUAL
+    lights["lamp"].calls.clear()
+    await advance(hass, freezer, 3600)
+    assert lights["lamp"].calls == []
+
+
+async def test_restart_while_curve_moves(hass: HomeAssistant, lights: Lights, freezer: Any) -> None:
+    """After a restart a light where the curve was 10 minutes ago still follows it."""
+    lamp = lights["lamp"]
+    freezer.move_to(NOON + dt.timedelta(hours=6))  # 18:00, falling 10 %/h
+    # what the lamp got at 17:50 before Home Assistant went down (23.5 %, 3323 K)
+    lamp.physical(on=True, brightness=60, color_temp_kelvin=3323)
+    await hass.async_block_till_done()
+    controller = await setup_hcl(hass)
+    assert controller.lights["light.lamp"].mode == Mode.ADAPTIVE
+    await advance(hass, freezer, 60)
+    assert lamp.calls[-1]["brightness"] == 57  # 22.5 % at 18:01
+
+    # a light dimmed far from the curve stays manual
+    dining = lights["dining"]
+    assert controller.lights["light.dining"].mode == Mode.OFF
+    dining.physical(on=True)  # corrected to the curve right away
+    await hass.async_block_till_done()
+    await advance(hass, freezer, 10)
+    dining.physical(brightness=255, color_temp_kelvin=6500)  # then the bridge drops out
+    hass.states.async_set("light.dining", "unavailable")
+    await hass.async_block_till_done()
+    dining.async_write_ha_state()  # back, still at 100 %
+    await hass.async_block_till_done()
+    assert controller.lights["light.dining"].mode == Mode.MANUAL
+
+
+async def test_failed_send_is_retried(hass: HomeAssistant, lights: Lights, freezer: Any) -> None:
+    """A value that did not reach the light is sent again at the next update."""
+    hall = lights["hall"]
+    hall.fail = True
+    controller = await setup_hcl(hass)
+    assert hall.calls == []
+    assert controller.lights["light.hall"].expected is None
+    hall.fail = False
+    await advance(hass, freezer, 60)
+    assert hall.calls[-1]["brightness"] >= 254
+
+
+async def test_failed_intercept_rolls_back(
+    hass: HomeAssistant, lights: Lights, freezer: Any
+) -> None:
+    """A turn-on that failed does not count as the light having the values."""
+    import pytest  # noqa: PLC0415
+    from homeassistant.exceptions import HomeAssistantError  # noqa: PLC0415
+
+    controller = await setup_hcl(hass)
+    lights["lamp"].fail = True
+    with pytest.raises(HomeAssistantError):
+        await turn_on(hass, "light.lamp")
+    tracker = controller.lights["light.lamp"]
+    assert tracker.expected is None
+    assert tracker.intercepted_until is None
+
+
+async def test_extra_entities_with_other_limits(
+    hass: HomeAssistant, lights: Lights, freezer: Any
+) -> None:
+    """Each extra entity is checked against what it got, after its own limits."""
+    controller = await setup_hcl(
+        hass, dining={"extra": {"ratio": ["input_number.ratio", "input_number.ratio_b"]}}
+    )
+    await turn_on(hass, "light.lamp")
+    assert hass.states.get("input_number.ratio").state == "100.0"
+    assert hass.states.get("input_number.ratio_b").state == "50.0"
+    await advance(hass, freezer, 10)
+    assert not controller.zones["dining"].extra_manual
+
+
+async def test_extra_entity_in_two_zones(hass: HomeAssistant, lights: Lights) -> None:
+    """An extra entity can belong to one zone only."""
+    from homeassistant.setup import async_setup_component  # noqa: PLC0415
+
+    from .conftest import hcl_config  # noqa: PLC0415
+
+    config = hcl_config(
+        second={
+            "curve": "day",
+            "lights": ["light.stairs"],
+            "extra": {"ratio": "input_number.ratio"},
+        }
+    )
+    assert not await async_setup_component(hass, "hcl", config)
+
+
+async def test_reserved_zone_name(hass: HomeAssistant, lights: Lights) -> None:
+    """A zone cannot be called night_mode."""
+    from homeassistant.setup import async_setup_component  # noqa: PLC0415
+
+    from .conftest import hcl_config  # noqa: PLC0415
+
+    config = hcl_config(night_mode={"curve": "day", "lights": ["light.stairs"]})
+    assert not await async_setup_component(hass, "hcl", config)

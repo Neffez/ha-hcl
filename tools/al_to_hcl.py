@@ -432,6 +432,9 @@ def render_yaml(drafts: list[CurveDraft], curves: dict[str, Curve]) -> str:
             lines.append(f"      curve: {draft.name}")
             for key, value in zone_ranges(draft, zone, curves[draft.name]).items():
                 lines.append(f"      {key}: [{value[0]}, {value[1]}]")
+            if zone.settings.get("intercept") is False:
+                # AL left these lights to a buffering gateway (KNX/DALI)
+                lines.append("      output: buffer")
             lines.append("      lights:")
             lines.extend(f"        - {light}" for light in zone.lights)
     return "\n".join(lines) + "\n"

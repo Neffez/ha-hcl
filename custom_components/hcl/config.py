@@ -25,11 +25,14 @@ from .const import (
     CONF_LIGHTS,
     CONF_NIGHT,
     CONF_OUTPUT,
+    CONF_PREWRITE,
     CONF_ZONES,
     DOMAIN,
     KELVIN,
-    OUTPUT_AUTO,
+    OUTPUT_BUFFER,
+    OUTPUT_INTERCEPT,
     OUTPUTS,
+    RESERVED_ZONE_NAMES,
 )
 from .curve import Curve, CurveError, SunProvider, remap
 
@@ -75,17 +78,31 @@ ADJUSTMENT_FIELDS = {
     vol.Optional(CONF_EXTRA): {cv.slug: vol.Coerce(float)},
 }
 
-ZONE_SCHEMA = vol.Schema(
-    {
-        vol.Required(CONF_CURVE): cv.slug,
-        vol.Required(CONF_LIGHTS): vol.All(cv.entity_ids, [cv.entity_domain("light")]),
-        vol.Optional(CONF_BRIGHTNESS_RANGE): _range(0, 100),
-        vol.Optional(CONF_KELVIN_RANGE): _range(1000, 12000),
-        vol.Optional(CONF_EXTRA, default={}): {cv.slug: cv.entity_ids},
-        vol.Optional(CONF_EXTRA_WHEN_OFF, default=False): cv.boolean,
-        vol.Optional(CONF_OUTPUT, default=OUTPUT_AUTO): vol.In(OUTPUTS),
-        vol.Optional(CONF_NIGHT): vol.All(vol.Schema(ADJUSTMENT_FIELDS), vol.Length(min=1)),
-    }
+
+def _prewrite_needs_buffer(zone: dict[str, Any]) -> dict[str, Any]:
+    if CONF_PREWRITE in zone and zone[CONF_OUTPUT] != OUTPUT_BUFFER:
+        msg = f"{CONF_PREWRITE} only applies to '{CONF_OUTPUT}: {OUTPUT_BUFFER}'"
+        raise vol.Invalid(msg)
+    return zone
+
+
+ZONE_SCHEMA = vol.All(
+    vol.Schema(
+        {
+            vol.Required(CONF_CURVE): cv.slug,
+            vol.Required(CONF_LIGHTS): vol.All(cv.entity_ids, [cv.entity_domain("light")]),
+            vol.Optional(CONF_BRIGHTNESS_RANGE): _range(0, 100),
+            vol.Optional(CONF_KELVIN_RANGE): _range(1000, 12000),
+            vol.Optional(CONF_EXTRA, default={}): {cv.slug: cv.entity_ids},
+            vol.Optional(CONF_EXTRA_WHEN_OFF, default=False): cv.boolean,
+            vol.Optional(CONF_OUTPUT, default=OUTPUT_INTERCEPT): vol.In(OUTPUTS),
+            vol.Optional(CONF_PREWRITE): vol.All(
+                cv.ensure_list, [vol.In((BRIGHTNESS, KELVIN))], vol.Length(min=1)
+            ),
+            vol.Optional(CONF_NIGHT): vol.All(vol.Schema(ADJUSTMENT_FIELDS), vol.Length(min=1)),
+        }
+    ),
+    _prewrite_needs_buffer,
 )
 
 CONFIG_SCHEMA = vol.Schema(
@@ -162,7 +179,9 @@ class Zone:
     ranges: Mapping[str, tuple[float, float]] = field(default_factory=dict)
     extra: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     extra_when_off: bool = False
-    output: str = OUTPUT_AUTO
+    output: str = OUTPUT_INTERCEPT
+    # Channels written while the lights are off (output buffer only).
+    prewrite: frozenset[str] = frozenset()
     night: Adjustment | None = None
 
     def target(self, when: dt.datetime, adjustment: Adjustment | None = None) -> dict[str, float]:
@@ -194,6 +213,25 @@ class Zone:
                 raise vol.Invalid(msg)
 
 
+def _check_extra(
+    name: str,
+    extra: Mapping[str, list[str]],
+    curve: Curve,
+    owner: dict[str, str],
+) -> None:
+    """Extra channels must be on the curve; each entity belongs to one channel."""
+    for channel, entities in extra.items():
+        if channel not in curve.channels:
+            msg = f"zone {name}: curve '{curve.name}' has no channel '{channel}'"
+            raise vol.Invalid(msg)
+        for entity in entities:
+            where = f"zone {name} {channel}"
+            if entity in owner:
+                msg = f"{entity} is in {owner[entity]} and {where}"
+                raise vol.Invalid(msg)
+            owner[entity] = where
+
+
 def build_zones(
     conf: Mapping[str, Any],
     sun: SunProvider,
@@ -214,7 +252,11 @@ def build_zones(
 
     zones: dict[str, Zone] = {}
     owner: dict[str, str] = {}
+    extra_owner: dict[str, str] = {}
     for name, raw in conf[CONF_ZONES].items():
+        if name in RESERVED_ZONE_NAMES:
+            msg = f"'{name}' cannot be a zone name, HCL uses it itself"
+            raise vol.Invalid(msg)
         curve = curves.get(raw[CONF_CURVE])
         if curve is None:
             msg = f"zone {name}: unknown curve '{raw[CONF_CURVE]}'"
@@ -231,10 +273,7 @@ def build_zones(
                     msg = f"zone {name}: {key} given, but curve '{curve.name}' has no {channel}"
                     raise vol.Invalid(msg)
                 ranges[channel] = raw[key]
-        for channel in raw[CONF_EXTRA]:
-            if channel not in curve.channels:
-                msg = f"zone {name}: curve '{curve.name}' has no channel '{channel}'"
-                raise vol.Invalid(msg)
+        _check_extra(name, raw[CONF_EXTRA], curve, extra_owner)
         zone = Zone(
             name=name,
             curve=curve,
@@ -243,6 +282,11 @@ def build_zones(
             extra={ch: tuple(ids) for ch, ids in raw[CONF_EXTRA].items()},
             extra_when_off=raw[CONF_EXTRA_WHEN_OFF],
             output=raw[CONF_OUTPUT],
+            prewrite=(
+                frozenset(raw.get(CONF_PREWRITE, (BRIGHTNESS, KELVIN)))
+                if raw[CONF_OUTPUT] == OUTPUT_BUFFER
+                else frozenset()
+            ),
         )
         if CONF_NIGHT in raw:
             zone.night = Adjustment.from_config(raw[CONF_NIGHT])

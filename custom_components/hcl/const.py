@@ -18,6 +18,7 @@ CONF_KELVIN_RANGE: Final = "kelvin_range"
 CONF_EXTRA: Final = "extra"
 CONF_EXTRA_WHEN_OFF: Final = "extra_when_off"
 CONF_OUTPUT: Final = "output"
+CONF_PREWRITE: Final = "prewrite"
 CONF_NIGHT: Final = "night"
 CONF_BRIGHTNESS: Final = "brightness"
 CONF_KELVIN: Final = "kelvin"
@@ -32,14 +33,16 @@ STORAGE_KEY: Final = DOMAIN
 STORAGE_VERSION: Final = 1
 STORAGE_SAVE_DELAY: Final = 5
 
-OUTPUT_AUTO: Final = "auto"
+# How a zone's lights get their values (see README):
+# buffer: written while the light is off; the device (e.g. a KNX/DALI gateway set
+#   to "Einschalten mit Dimmobjekt") keeps them and switches on with them.
+# intercept: added to the light.turn_on/toggle call that switches the light on.
 OUTPUT_BUFFER: Final = "buffer"
 OUTPUT_INTERCEPT: Final = "intercept"
-OUTPUTS: Final = (OUTPUT_AUTO, OUTPUT_BUFFER, OUTPUT_INTERCEPT)
+OUTPUTS: Final = (OUTPUT_BUFFER, OUTPUT_INTERCEPT)
 
-# Light platforms whose devices keep values sent while the light is off and
-# switch on with them (a KNX/DALI gateway with "switch-on value = last value").
-BUFFER_PLATFORMS: Final = frozenset({"knx"})
+# Names a zone cannot have because HCL uses them for its own entities.
+RESERVED_ZONE_NAMES: Final = frozenset({"night_mode"})
 
 BRIGHTNESS: Final = "brightness"
 KELVIN: Final = "kelvin"
@@ -59,6 +62,10 @@ SETTLE_TIME: Final = timedelta(seconds=8)
 # Delay between a buffered light turning off and pre-writing its next values,
 # so a fade-out in the gateway is not disturbed.
 PREWRITE_DELAY: Final = timedelta(seconds=2)
+# After a restart, a light that is on still counts as following the curve if it
+# is where the curve was at some point during this window.
+ADOPT_WINDOW: Final = timedelta(minutes=30)
+ADOPT_STEP: Final = timedelta(minutes=5)
 # Transition for adapting lights that are on and support transitions.
 ADAPT_TRANSITION: Final = 5
 # Transition when correcting a light that was switched on outside Home Assistant.
