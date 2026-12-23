@@ -49,6 +49,7 @@ _namespace("custom_components", ROOT / "custom_components")
 _namespace("custom_components.hcl", ROOT / "custom_components" / "hcl")
 
 from custom_components.hcl.curve import (  # noqa: E402
+    Anchor,
     Curve,
     CurveError,
     format_clock,
@@ -194,6 +195,19 @@ def sort_keyframes(keyframes: list[dict], sun, tz) -> list[dict]:
     return sorted(keyframes, key=when)
 
 
+def halfway(first: dict, second: dict) -> dict:
+    """Return the sunset keyframe in the middle of a ramp between two others."""
+    anchors = [Anchor.parse(kf["at"]) for kf in (first, second)]
+    offset = (anchors[0].offset + anchors[1].offset) / 2
+    middle = {"at": "sunset" + (format_offset(offset) if offset else "")}
+    for limit in ("earliest", "latest"):
+        if limit in first:
+            shift = offset - anchors[0].offset
+            middle[limit] = format_clock(add_clock(parse_clock(first[limit]), shift))
+    middle["brightness"] = round((first["brightness"] + second["brightness"]) / 2)
+    return middle
+
+
 def fix_overlaps(keyframes: list[dict], sun, tz) -> list[str]:
     """Keep AL's morning and evening brightness ramps from crossing.
 
@@ -203,6 +217,9 @@ def fix_overlaps(keyframes: list[dict], sun, tz) -> list[str]:
     'earliest' (day) or 'latest' (night).
     """
     rise_low, rise_high, fall_high, fall_low = keyframes
+    # Holding back one end alone would squeeze the whole evening ramp together;
+    # a keyframe halfway keeps the rest of it where AL has it.
+    middle = halfway(fall_high, fall_low)
     notes = []
 
     def resolve(kf: dict, day: dt.date) -> dt.datetime:
@@ -224,6 +241,8 @@ def fix_overlaps(keyframes: list[dict], sun, tz) -> list[str]:
             "In short summer nights AL's evening ramp runs into its morning ramp; the "
             f"evening ramp now ends at {format_clock(latest)} at the latest."
         )
+    if notes:
+        keyframes.insert(3, middle)
     return notes
 
 
@@ -288,7 +307,7 @@ def sample_times(days: list[dt.date], tz, minutes: int = 10) -> list[dt.datetime
     ]
 
 
-def fit_kelvin(cfg: dict, module, observer, sun, tz) -> tuple[dict, float]:
+def fit_kelvin(cfg: dict, module, observer, sun, tz, *, interpolation: str) -> tuple[dict, float]:
     """Fit the kelvin keyframe template to AL's normalised colour curve."""
     settings = al_settings(module, cfg, observer, tz)
     days = [dt.date(2026, 1, 1) + dt.timedelta(days=d) for d in range(0, 365, 14)]
@@ -298,13 +317,14 @@ def fit_kelvin(cfg: dict, module, observer, sun, tz) -> tuple[dict, float]:
     def error(params: dict) -> float:
         kfs = kelvin_keyframes(cfg, params, 0, 10000)
         try:
-            curve = Curve.parse(kfs, sun, tz)
+            curve = Curve.parse(kfs, sun, tz, interpolation=interpolation)
             curve.validate(dt.date(2026, 1, 1), days=365)
         except CurveError:
             return math.inf
-        return max(
+        errors = [
             abs(curve.value("kelvin", t) / 10000 - y) for t, y in zip(times, target, strict=True)
-        )
+        ]
+        return max(errors) + 2 * sum(errors) / len(errors)
 
     hour = dt.timedelta(hours=1)
     steps = {"p1": STEP, "p2": STEP, "p3": STEP, "v1": 0.025, "v2": 0.025, "v3": 0.025}
@@ -330,9 +350,14 @@ def fit_kelvin(cfg: dict, module, observer, sun, tz) -> tuple[dict, float]:
 
     starts = [
         {"p1": p1 * hour, "v1": 0.5, "p2": p2 * hour, "v2": 1.0, "p3": p3 * hour, "v3": 0.5}
-        for p1 in (1.0, 2.0)
-        for p2 in (0.0, 1.0)
-        for p3 in (1.5, 2.5)
+        for p1, p2, p3 in ((1.0, 0.0, 1.5), (2.0, 1.0, 2.5))
+    ]
+    # AL's parabola sets off at full speed while a smooth curve eases in, so there
+    # a point right after sunrise (and right before sunset) fits best. Straight
+    # lines do best with a point about halfway up in time.
+    starts += [
+        {"p1": p, "v1": v, "p2": hour / 4, "v2": 1.0, "p3": p, "v3": v}
+        for p, v in ((STEP, 0.1), (2.5 * hour, 0.675))
     ]
     params, best = min((descend(start) for start in starts), key=lambda r: r[1])
     return params, best
@@ -372,13 +397,16 @@ def translate(al_entries: list[dict], sun, tz, module=None, observer=None) -> li
             continue
         cfg = kelvin_zone.settings
         fit_key = (cfg["sunrise_time"], cfg["min_sunset_time"], cfg["max_sunset_time"])
+        fit_key += (draft.interpolation,)
         if fit_key not in kelvin_fits:
             if module is None:
                 msg = "--al-source is needed to fit the colour curve"
                 raise SystemExit(msg)
-            params, err = fit_kelvin(cfg, module, observer, sun, tz)
+            params, err = fit_kelvin(
+                cfg, module, observer, sun, tz, interpolation=draft.interpolation
+            )
             kelvin_fits[fit_key] = params
-            print(f"kelvin fit {fit_key}: max error {err:.1%} of the range", file=sys.stderr)
+            print(f"kelvin fit {fit_key}: error score {err:.1%} of the range", file=sys.stderr)
         draft.keyframes += kelvin_keyframes(cfg, kelvin_fits[fit_key], *kelvin_zone.kelvin)
         draft.keyframes = sort_keyframes(draft.keyframes, sun, tz)
     return list(groups.values())

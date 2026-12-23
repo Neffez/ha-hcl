@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -89,6 +90,40 @@ def test_overlapping_summer_night_is_capped():
 def test_overlapping_winter_day_is_held_back():
     draft, _ = build(brightness_mode_time_dark=3500, brightness_mode_time_light=18000)
     assert any("winter days" in note for note in draft.notes)
+
+
+def test_held_back_ramp_keeps_its_middle():
+    # kitchen: AL is halfway down 2:30 h after sunset, also when the end is cut off
+    _, curve = build(brightness_mode_time_dark=18000, brightness_mode_time_light=1)
+    summer, winter = dt.date(2026, 6, 21), dt.date(2026, 12, 18)
+    assert curve.value("brightness", at(summer, 0)) == pytest.approx(25.5, abs=1)
+    assert curve.value("brightness", at(winter, 20)) == pytest.approx(25.5, abs=1)
+
+
+@pytest.mark.parametrize(("interpolation", "limit"), [("smooth", 0.08), ("linear", 0.13)])
+def test_kelvin_fit_follows_parabola(monkeypatch, interpolation, limit):
+    cfg = {**al_to_hcl.AL_DEFAULTS, **BASE}
+
+    def sun_position(when):
+        """AL's parabola between the fixed sunrise and the clamped sunset."""
+        day = when.date()
+        rise = at(day, 7, 30)
+        sunset = SUN.event("sunset", day)
+        sunset = min(max(sunset, at(day, 17, 30)), at(day, 21, 30))
+        middle = rise + (sunset - rise) / 2
+        return 1 - ((when - middle) / (middle - rise)) ** 2
+
+    settings = SimpleNamespace(sun=SimpleNamespace(sun_position=sun_position))
+    monkeypatch.setattr(al_to_hcl, "al_settings", lambda *_: settings)
+    params, _ = al_to_hcl.fit_kelvin(cfg, None, None, SUN, TZ, interpolation=interpolation)
+    keyframes = al_to_hcl.kelvin_keyframes(cfg, params, 0, 10000)
+    curve = Curve.parse(keyframes, SUN, TZ, interpolation=interpolation)
+    days = [dt.date(2026, month, 15) for month in range(1, 13)]
+    worst = max(
+        abs(curve.value("kelvin", t) / 10000 - max(sun_position(t), 0))
+        for t in al_to_hcl.sample_times(days, TZ)
+    )
+    assert worst < limit
 
 
 def test_linear_mode():
