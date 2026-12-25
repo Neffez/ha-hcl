@@ -64,6 +64,10 @@ Lights without such a buffer (Hue, WiZ) get their values with the
   *Einschalten via Dimmen: Einschalten mit Dimmobjekt* and *Einschaltwert:
   letzter Wert*; the colour temperature's *Verhalten beim Einschalten* stays at
   *Behalte letzten Objektwert*.
+
+  If a light comes on with the values it had before it was switched off instead
+  of the ones written meanwhile, HCL corrects it after a second and says so once
+  in the log. That stops for good once the light has come on right.
 - **Only the colour beforehand** (`buffer` with `prewrite: [kelvin]`): for
   devices that drop the brightness while off. HCL corrects it right after the
   light is switched on.

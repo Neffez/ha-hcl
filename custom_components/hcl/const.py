@@ -79,6 +79,10 @@ SETTLE_TIME: Final = timedelta(seconds=8)
 # Delay between a buffered light turning off and pre-writing its next values,
 # so a fade-out in the gateway is not disturbed.
 PREWRITE_DELAY: Final = timedelta(seconds=2)
+# A buffered light that came on should show the values written while it was off.
+# If it shows the ones from before instead, it is corrected after this time.
+RECALL_CHECK_DELAY: Final = timedelta(seconds=1)
+RECALL_MATCH: Final = {BRIGHTNESS: 0.5, KELVIN: 25.0}
 # After a restart, a light that is on still counts as following the curve if it
 # is where the curve was at some point during this window.
 ADOPT_WINDOW: Final = timedelta(minutes=30)

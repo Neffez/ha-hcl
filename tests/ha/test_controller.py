@@ -429,6 +429,18 @@ async def test_light_that_stops_at_its_minimum_is_not_manual(
     assert tracker.mode == Mode.MANUAL
 
 
+async def show_that_it_keeps_values(
+    hass: HomeAssistant, lights: Lights, freezer: Any, tracker: Any
+) -> None:
+    """Dim by hand, switch off, and let it come on with the written values."""
+    kitchen = lights["kitchen"]
+    for step in ({"on": True}, {"brightness": 200}, {"on": False}, {"on": True}, {"on": False}):
+        kitchen.physical(**step)
+        await hass.async_block_till_done()
+        await advance(hass, freezer, 10)
+    assert tracker.keeps == {"brightness"}
+
+
 async def test_minimum_is_learned_from_switching_on(
     hass: HomeAssistant, lights: Lights, freezer: Any, hass_storage: dict[str, Any]
 ) -> None:
@@ -449,6 +461,7 @@ async def test_minimum_is_learned_from_switching_on(
     await switch(False)
     await switch(True)
     assert tracker.mode == Mode.ADAPTIVE
+    await advance(hass, freezer, 10)  # it was sent 1 % again and did not move
     assert tracker.floor == 13 * 100 / 255
     await advance(hass, freezer, 10)  # saved with a delay
     assert hass_storage["hcl"]["data"]["floors"] == {"light.kitchen": tracker.floor}
@@ -475,6 +488,7 @@ async def test_brighter_values_are_not_learned(
     kitchen = lights["kitchen"]
     controller = await setup_hcl(hass, kitchen=DARK)
     await advance(hass, freezer, 9 * 3600)
+    await show_that_it_keeps_values(hass, lights, freezer, controller.lights["light.kitchen"])
     for _ in range(3):
         kitchen.physical(on=True)
         await hass.async_block_till_done()
@@ -495,10 +509,7 @@ async def test_scene_with_a_low_value_is_not_learned(
     controller = await setup_hcl(hass, kitchen=DARK)
     tracker = controller.lights["light.kitchen"]
     await advance(hass, freezer, 9 * 3600)
-    kitchen.physical(on=True)
-    await hass.async_block_till_done()
-    await advance(hass, freezer, 10)
-    assert tracker.mode == Mode.ADAPTIVE
+    await show_that_it_keeps_values(hass, lights, freezer, tracker)
     for _ in range(3):
         kitchen.physical(on=False)
         await hass.async_block_till_done()
@@ -531,3 +542,79 @@ async def test_dimming_right_after_a_large_change_is_manual(
     await hass.async_block_till_done()
     await advance(hass, freezer, 10)
     assert controller.lights["light.kitchen"].mode == Mode.MANUAL
+
+
+# --- off and on again after a change by hand --------------------------------------
+
+
+async def dimmed_by_hand(hass: HomeAssistant, lights: Lights, freezer: Any) -> Any:
+    """Set up, switch the kitchen on, dim it and wait until it counts as manual."""
+    controller = await setup_hcl(hass)
+    kitchen = lights["kitchen"]
+    kitchen.physical(on=True)
+    await hass.async_block_till_done()
+    await advance(hass, freezer, 10)
+    kitchen.physical(brightness=80, color_temp_kelvin=3000)
+    await hass.async_block_till_done()
+    await advance(hass, freezer, 10)
+    tracker = controller.lights["light.kitchen"]
+    assert tracker.mode == Mode.MANUAL
+    return tracker
+
+
+async def test_quick_off_and_on_returns_to_the_curve(
+    hass: HomeAssistant, lights: Lights, freezer: Any
+) -> None:
+    """Back on before the next values are written: they are sent at once."""
+    tracker = await dimmed_by_hand(hass, lights, freezer)
+    kitchen = lights["kitchen"]
+    kitchen.physical(on=False)
+    await hass.async_block_till_done()
+    await advance(hass, freezer, 1)
+    kitchen.physical(on=True)
+    await hass.async_block_till_done()
+    assert (kitchen.brightness, tracker.mode) == (255, Mode.ADAPTIVE)
+    await advance(hass, freezer, 10)
+    assert (kitchen.brightness, tracker.mode) == (255, Mode.ADAPTIVE)
+
+
+async def test_gateway_that_returns_to_the_old_brightness(
+    hass: HomeAssistant, lights: Lights, freezer: Any, caplog: Any
+) -> None:
+    """It kept the colour but not the brightness written while off."""
+    tracker = await dimmed_by_hand(hass, lights, freezer)
+    kitchen = lights["kitchen"]
+    for _ in range(2):
+        kitchen.physical(on=False)
+        await hass.async_block_till_done()
+        await advance(hass, freezer, 60)
+        kitchen.physical(on=True, brightness=80)
+        await hass.async_block_till_done()
+        await advance(hass, freezer, 1)
+        assert kitchen.brightness >= 253
+        await advance(hass, freezer, 10)
+        assert tracker.mode == Mode.ADAPTIVE
+        kitchen.physical(brightness=80)  # for the second round
+        await hass.async_block_till_done()
+        await advance(hass, freezer, 10)
+    assert caplog.text.count("came on with its values from before") == 1
+
+
+async def test_dimming_after_switching_on_is_not_taken_for_an_old_value(
+    hass: HomeAssistant, lights: Lights, freezer: Any
+) -> None:
+    """Someone dims at once: HCL sends nothing."""
+    tracker = await dimmed_by_hand(hass, lights, freezer)
+    kitchen = lights["kitchen"]
+    kitchen.physical(on=False)
+    await hass.async_block_till_done()
+    await advance(hass, freezer, 60)
+    kitchen.calls.clear()
+    kitchen.physical(on=True)
+    await hass.async_block_till_done()
+    kitchen.physical(brightness=120)
+    await hass.async_block_till_done()
+    await advance(hass, freezer, 1)
+    await advance(hass, freezer, 10)
+    assert kitchen.calls == []
+    assert tracker.mode == Mode.MANUAL

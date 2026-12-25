@@ -24,6 +24,7 @@ from collections import deque
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import partial
 from typing import Any
 
 import voluptuous as vol
@@ -67,6 +68,8 @@ from .const import (
     MIN_CHANGE,
     MIN_CHANGE_EXTRA,
     PREWRITE_DELAY,
+    RECALL_CHECK_DELAY,
+    RECALL_MATCH,
     SETTLE_TIME,
     STORAGE_KEY,
     STORAGE_SAVE_DELAY,
@@ -116,6 +119,13 @@ class LightTracker:
     settle_until: dt.datetime | None = None
     verify_unsub: CALLBACK_TYPE | None = None
     prewrite_unsub: CALLBACK_TYPE | None = None
+    # What the light showed when it was switched off, until it has settled after
+    # the next switch-on.
+    before_off: dict[str, float] = field(default_factory=dict)
+    # Channels the light has come on with as written while it was off.
+    keeps: set[str] = field(default_factory=set)
+    recall_unsub: CALLBACK_TYPE | None = None
+    recall_warned: bool = False
     # A bare turn-on that HCL filled with values is under way.
     intercepted_until: dt.datetime | None = None
     # A turn-on with values someone chose is under way.
@@ -340,6 +350,9 @@ class HclController:
         for light, floor in data.get("floors", {}).items():
             if light in self.lights:
                 self.lights[light].floor = float(floor)
+        for light, channels in data.get("keeps", {}).items():
+            if light in self.lights:
+                self.lights[light].keeps = set(channels)
         now = dt_util.utcnow()
         for name, saved in data.get("zones", {}).items():
             zone_state = self.zones.get(name)
@@ -381,7 +394,8 @@ class HclController:
                 }
             zones[name] = saved
         floors = {light: t.floor for light, t in self.lights.items() if t.floor is not None}
-        return {"night": self.night, "zones": zones, "floors": floors}
+        keeps = {light: sorted(t.keeps) for light, t in self.lights.items() if t.keeps}
+        return {"night": self.night, "zones": zones, "floors": floors, "keeps": keeps}
 
     async def async_start(self) -> None:
         """Subscribe to changes and bring every light in line."""
@@ -781,6 +795,9 @@ class HclController:
         if tracker.prewrite_unsub:
             tracker.prewrite_unsub()
             tracker.prewrite_unsub = None
+        if tracker.recall_unsub:
+            tracker.recall_unsub()
+            tracker.recall_unsub = None
         tracker.settle_until = None
 
     @callback
@@ -805,6 +822,9 @@ class HclController:
         if state is None or state.state != STATE_ON:
             return
         actual_values = light_values(state)
+        before_off, tracker.before_off = tracker.before_off, {}
+        self._note_kept(tracker, before_off, actual_values)
+        reached = tracker.reached
         found = deviation(tracker.expected, actual_values, tracker.reached)
         if found is not None and self._stopped_at_floor(tracker, actual_values):
             limited = {**tracker.expected, BRIGHTNESS: actual_values[BRIGHTNESS]}
@@ -812,6 +832,14 @@ class HclController:
         if found is None:
             tracker.reached = actual_values
             brightness = actual_values.get(BRIGHTNESS)
+            if (
+                brightness is not None
+                and brightness > tracker.expected.get(BRIGHTNESS, 100) + TOLERANCE[BRIGHTNESS]
+                and brightness <= FLOOR_MAX
+                and abs(brightness - reached.get(BRIGHTNESS, 100)) <= FLOOR_MATCH
+                and tracker.floor is None
+            ):
+                self._learn_floor(tracker, brightness)  # sent lower, did not move
             if brightness is not None:
                 tracker.darkest = min(tracker.darkest, brightness)
             if tracker.floor is not None and tracker.darkest < tracker.floor - FLOOR_MATCH:
@@ -852,6 +880,11 @@ class HclController:
         if tracker.floor_seen is None or abs(brightness - tracker.floor_seen) > FLOOR_MATCH:
             tracker.floor_seen = brightness
             return False
+        self._learn_floor(tracker, brightness)
+        return True
+
+    @callback
+    def _learn_floor(self, tracker: LightTracker, brightness: float) -> None:
         tracker.floor = brightness
         _LOGGER.info(
             "%s does not get darker than %.0f %%; set that as its lowest brightness",
@@ -859,7 +892,22 @@ class HclController:
             brightness,
         )
         self._save()
-        return True
+
+    @callback
+    def _note_kept(
+        self, tracker: LightTracker, before_off: dict[str, float], actual: dict[str, float]
+    ) -> None:
+        """Remember which values a light keeps that are written while it is off."""
+        for channel, value in (tracker.expected or {}).items():
+            if (
+                channel not in tracker.keeps
+                and channel in before_off
+                and channel in actual
+                and abs(before_off[channel] - value) > TOLERANCE[channel]
+                and abs(actual[channel] - value) <= TOLERANCE[channel]
+            ):
+                tracker.keeps.add(channel)
+                self._save()
 
     @callback
     def _adopt(self, tracker: LightTracker, state: State) -> None:
@@ -944,6 +992,7 @@ class HclController:
 
         if new.state == STATE_OFF:
             if old.state != STATE_OFF:
+                tracker.before_off = light_values(old)
                 self._switched_off(tracker)
         elif new.state == STATE_ON:
             if old.state != STATE_ON:
@@ -973,6 +1022,8 @@ class HclController:
     def _switched_on(self, tracker: LightTracker) -> None:
         zone_state = self.zones[tracker.zone.name]
         now = dt_util.utcnow()
+        # back on before the next values were written: it has its old ones
+        unwritten = tracker.prewrite_unsub is not None
         self._cancel(tracker)
         explicit = tracker.explicit_until is not None and now < tracker.explicit_until
         intercepted = tracker.intercepted_until is not None and now < tracker.intercepted_until
@@ -986,18 +1037,71 @@ class HclController:
         tracker.mode = Mode.ADAPTIVE
         values = self.target(tracker.zone.name)
         needed = set(payload_values(light_payload(self.hass.states.get(tracker.entity_id), values)))
-        if intercepted or needed <= tracker.prewrite:
+        if intercepted or (needed <= tracker.prewrite and not unwritten):
             # switched on with HCL's values
             self._schedule_verify(tracker)
+            if not intercepted and tracker.before_off:
+                tracker.recall_unsub = async_call_later(
+                    self.hass, RECALL_CHECK_DELAY, partial(self._correct_recalled, tracker)
+                )
         elif zone_state.enabled:
             # switched on with values HCL could not set beforehand: correct it now
             tracker.expected = None
+            tracker.before_off = {}
             tracker.settle_until = now + SETTLE_TIME
             self.hass.async_create_task(
                 self._async_send(tracker, values, transition=EXTERNAL_ON_TRANSITION),
                 eager_start=True,
             )
         self._notify()
+
+    async def _correct_recalled(self, tracker: LightTracker, _now: dt.datetime) -> None:
+        """Correct a light that came on with its old values.
+
+        Some gateways return to what the light showed before it was switched
+        off, whatever they got while it was off. Any other value may be from
+        someone dimming right now and is left alone. So is a light that is known
+        to keep what it gets while off: then a scene has set the same as before.
+        """
+        tracker.recall_unsub = None
+        state = self.hass.states.get(tracker.entity_id)
+        expected = tracker.expected
+        if (
+            tracker.mode != Mode.ADAPTIVE
+            or tracker.entity_id in self.previewing
+            or not self.zones[tracker.zone.name].enabled
+            or not expected
+        ):
+            return
+        actual = light_values(state)
+        wrong = {
+            channel: value
+            for channel, value in actual.items()
+            if channel in expected and abs(value - expected[channel]) > TOLERANCE[channel]
+        }
+        if not wrong or any(
+            channel not in tracker.before_off
+            or channel in tracker.keeps
+            or abs(value - tracker.before_off[channel]) > RECALL_MATCH[channel]
+            for channel, value in wrong.items()
+        ):
+            return
+        # as dark as before may just be the light's minimum
+        minimum = (
+            set(wrong) == {BRIGHTNESS} and expected[BRIGHTNESS] < wrong[BRIGHTNESS] <= FLOOR_MAX
+        )
+        if not tracker.recall_warned and not minimum:
+            tracker.recall_warned = True
+            _LOGGER.warning(
+                "%s came on with its values from before it was switched off (%s) instead of those "
+                "written while it was off; correcting it. Check the switch-on settings of its "
+                "gateway",
+                tracker.entity_id,
+                ", ".join(sorted(wrong)),
+            )
+        tracker.before_off = {}
+        await self._async_send(tracker, self.target(tracker.zone.name))
+        self._schedule_verify(tracker)
 
     async def _async_initial_sync(self) -> None:
         for tracker in self.lights.values():
