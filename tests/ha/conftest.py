@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Generator
+from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from homeassistant.components.light import (
@@ -18,6 +21,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
     MockModule,
     MockPlatform,
     async_fire_time_changed,
@@ -25,15 +29,17 @@ from pytest_homeassistant_custom_component.common import (
     mock_platform,
 )
 
-from custom_components.hcl.const import DOMAIN
+from custom_components.hcl.const import CONFIG_FILE, DOMAIN
+from custom_components.hcl.store import render
 
 # 12:00 in Berlin on midsummer
 NOON = dt.datetime(2026, 6, 21, 10, 0, tzinfo=dt.UTC)
 
-CURVE = [
-    {"at": "06:00", "brightness": 20, "kelvin": 2700, "ratio": 0},
-    {"at": "12:00", "brightness": 100, "kelvin": 5000, "ratio": 100},
-    {"at": "20:00", "brightness": 20, "kelvin": 2700, "ratio": 0},
+# 0 at 06:00, 100 at 12:00, 0 at 20:00
+POINTS = [
+    {"at": "06:00", "value": 0},
+    {"at": "12:00", "value": 100},
+    {"at": "20:00", "value": 0},
 ]
 
 
@@ -169,29 +175,50 @@ def hcl_config(**zone_overrides: Any) -> dict[str, Any]:
     """Return a config with a KNX zone and a Hue zone (and any zones added)."""
     zones: dict[str, Any] = {
         "kitchen": {
-            "curve": "day",
             "lights": ["light.kitchen", "light.hall"],
+            "brightness": {"curve": "day", "range": [20, 100]},
+            "kelvin": {"curve": "day", "range": [2700, 5000]},
             "output": "buffer",
         },
         "dining": {
-            "curve": "day",
             "lights": ["light.lamp", "light.dining"],
-            "brightness_range": [10, 60],
-            "extra": {"ratio": "input_number.ratio"},
+            "brightness": {"curve": "day", "range": [10, 60]},
+            "kelvin": {"curve": "day", "range": [2700, 5000]},
+            "extra": {"ratio": {"curve": "day", "entities": ["input_number.ratio"]}},
         },
     }
     for zone, override in zone_overrides.items():
         zones[zone] = {**zones.get(zone, {}), **override}
-    return {
-        DOMAIN: {"curves": {"day": {"interpolation": "linear", "keyframes": CURVE}}, "zones": zones}
-    }
+    points = [dict(point) for point in POINTS]
+    return {"curves": {"day": {"interpolation": "linear", "points": points}}, "zones": zones}
+
+
+@pytest.fixture(autouse=True)
+def config_file(hass: HomeAssistant, tmp_path: Path) -> Generator[Path]:
+    """Keep hcl.yaml out of the shared test config folder."""
+    path = tmp_path / CONFIG_FILE
+    original = hass.config.path
+    with patch.object(
+        hass.config, "path", lambda *p: str(path) if p == (CONFIG_FILE,) else original(*p)
+    ):
+        yield path
+
+
+async def setup_entry(hass: HomeAssistant) -> MockConfigEntry:
+    """Set up the integration with whatever hcl.yaml holds."""
+    entry = MockConfigEntry(domain=DOMAIN, title="HCL")
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
 
 
 async def setup_hcl(hass: HomeAssistant, **zone_overrides: Any) -> Any:
-    """Set up HCL and return its controller."""
-    assert await async_setup_component(hass, DOMAIN, hcl_config(**zone_overrides))
-    await hass.async_block_till_done()
-    return hass.data[DOMAIN]
+    """Write a config, set up HCL and return its controller."""
+    config = hcl_config(**zone_overrides)
+    Path(hass.config.path(CONFIG_FILE)).write_text(render(config), encoding="utf-8")
+    entry = await setup_entry(hass)
+    return entry.runtime_data.controller
 
 
 async def advance(hass: HomeAssistant, freezer: Any, seconds: float) -> None:

@@ -1,0 +1,61 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Human Centric Lighting",
+        "description": "Leuchten folgen Tageskurven für Helligkeit und Farbtemperatur. Füge deine Leuchten nach der Einrichtung auf der Seite HCL in der Seitenleiste hinzu."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "HCL ist bereits eingerichtet."
+    }
+  },
+  "services": {
+    "set_override": {
+      "name": "Vorübergehend ändern",
+      "description": "Ändert die Werte einer Zone, bis das aufgehoben wird oder eine Zeit lang, z. B. mehr Licht beim Kochen.",
+      "fields": {
+        "brightness": {
+          "name": "Helligkeit",
+          "description": "Feste Helligkeit in % statt der Kurve."
+        },
+        "kelvin": {
+          "name": "Farbtemperatur",
+          "description": "Feste Farbtemperatur in Kelvin statt der Kurve."
+        },
+        "brightness_range": {
+          "name": "Helligkeitsbereich",
+          "description": "Der Kurve folgen, aber zwischen [dunkel, hell] %."
+        },
+        "kelvin_range": {
+          "name": "Farbbereich",
+          "description": "Der Kurve folgen, aber zwischen [warm, kühl] K."
+        },
+        "extra": {
+          "name": "Weitere Kanäle",
+          "description": "Feste Werte für weitere Kanäle, z. B. {down_ratio: 70}."
+        },
+        "duration": {
+          "name": "Dauer",
+          "description": "Danach folgt die Zone wieder der Kurve. Ohne Angabe gilt die Änderung, bis sie aufgehoben wird."
+        },
+        "reset_manual": {
+          "name": "Manuell geänderte einbeziehen",
+          "description": "Auch von Hand geänderte Leuchten folgen."
+        }
+      }
+    },
+    "clear_override": {
+      "name": "Änderung aufheben",
+      "description": "Die Zone folgt wieder ihrer Kurve."
+    },
+    "reset_manual": {
+      "name": "Manuelle Änderungen zurücksetzen",
+      "description": "Von Hand geänderte Leuchten folgen wieder der Kurve."
+    },
+    "reload": {
+      "name": "Neu laden",
+      "description": "Liest hcl.yaml neu ein, nachdem die Datei von Hand geändert wurde."
+    }
+  }
+}

@@ -8,6 +8,7 @@ import pytest
 import voluptuous as vol
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers.service import _SERVICES_SCHEMA
 
 from custom_components.hcl.const import DOMAIN
 from custom_components.hcl.controller import Mode
@@ -40,7 +41,7 @@ async def test_entities(hass: HomeAssistant, lights: Lights) -> None:
     assert hass.states.get("sensor.hcl_kitchen_ratio") is None  # no ratio entities
     attributes = hass.states.get("switch.hcl_kitchen").attributes
     assert attributes["lights"] == {"light.kitchen": "off", "light.hall": "off"}
-    assert attributes["curve"] == "day"
+    assert attributes["curves"] == {"brightness": "day", "kelvin": "day"}
     assert attributes["override"] is None
 
 
@@ -65,7 +66,7 @@ async def test_zone_switch(hass: HomeAssistant, lights: Lights, freezer: Any) ->
 
 async def test_override_range(hass: HomeAssistant, lights: Lights, freezer: Any) -> None:
     """The kitchen island boost: a higher brightness range while cooking."""
-    await setup_hcl(hass, kitchen={"brightness_range": [10, 30]})
+    await setup_hcl(hass, kitchen={"brightness": {"curve": "day", "range": [10, 30]}})
     hall = lights["hall"]
     assert hall.calls[-1]["brightness"] == 76  # 30 %
     await call(
@@ -169,16 +170,6 @@ async def test_night_mode(hass: HomeAssistant, lights: Lights, freezer: Any) -> 
     assert lights["lamp"].calls[-1]["brightness"] == 153
 
 
-async def test_night_needs_channel(hass: HomeAssistant, lights: Lights) -> None:
-    """A night range for a channel the curve lacks is a config error."""
-    from homeassistant.setup import async_setup_component  # noqa: PLC0415
-
-    from .conftest import hcl_config  # noqa: PLC0415
-
-    config = hcl_config(dining={"night": {"extra": {"warmth": 3}}})
-    assert not await async_setup_component(hass, DOMAIN, config)
-
-
 async def test_state_is_saved(
     hass: HomeAssistant, lights: Lights, freezer: Any, hass_storage: dict[str, Any]
 ) -> None:
@@ -252,9 +243,14 @@ async def test_service_descriptions(hass: HomeAssistant, lights: Lights) -> None
     await setup_hcl(hass)
     root = Path(__file__).parents[2] / "custom_components" / DOMAIN
     registered = set(hass.services.async_services_for_domain(DOMAIN))
+    # Home Assistant loads all descriptions at once: a mistake in ours would
+    # keep its whole user interface from starting
+    _SERVICES_SCHEMA(load_yaml(root / "services.yaml"))
     described = load_yaml(root / "services.yaml")
-    translated = json.loads((root / "translations" / "en.json").read_text())["services"]
-    assert set(described) == set(translated) == registered
-    for name, service in described.items():
-        fields = set(service.get("fields", {}))
-        assert fields == set(translated[name].get("fields", {}))
+    for language in ("en", "de"):
+        text = (root / "translations" / f"{language}.json").read_text(encoding="utf-8")
+        translated = json.loads(text)["services"]
+        assert set(described) == set(translated) == registered
+        for name, service in described.items():
+            fields = set((service or {}).get("fields", {}))
+            assert fields == set(translated[name].get("fields", {}))

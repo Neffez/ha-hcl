@@ -1,0 +1,5 @@
+pytest-homeassistant-custom-component==0.13.316
+# the editor's page needs the frontend integration; keep in step with Home Assistant
+home-assistant-frontend==20260128.6
+pyyaml
+ruff

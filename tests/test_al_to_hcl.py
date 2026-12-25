@@ -14,7 +14,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
 import al_to_hcl
 
+from custom_components.hcl.config import build_zones
 from custom_components.hcl.curve import Curve
+from custom_components.hcl.store import parse
 from custom_components.hcl.sun import AstralSun
 
 TZ = ZoneInfo("Europe/Berlin")
@@ -136,16 +138,23 @@ def test_linear_mode():
     assert curve.value("brightness", at(day, 5)) == pytest.approx(25.5, abs=0.5)
 
 
-def test_lights_without_al_intercept_are_buffered():
+def test_config():
     entries = [
         {"name": "HCL Buero", **BASE, "lights": ["light.knx"], "intercept": False},
-        {"name": "HCL Hue", **BASE, "lights": ["light.hue"]},
+        {"name": "HCL Hue", **BASE, "lights": ["light.hue"], "max_brightness": 90},
     ]
     drafts = al_to_hcl.translate(entries, SUN, TZ)
     curves = {
         d.name: Curve.parse(d.keyframes, SUN, TZ, interpolation=d.interpolation) for d in drafts
     }
-    text = al_to_hcl.render_yaml(drafts, curves)
-    buero = text[text.index("    buero:") : text.index("    hue:")]
-    assert "output: buffer" in buero
-    assert "output" not in text[text.index("    hue:") :]
+    config = parse(al_to_hcl.render_yaml(drafts, curves))
+    zones = build_zones(config, SUN, TZ, dt.date(2026, 1, 1))
+    # lights AL did not intercept have a buffering gateway
+    assert zones["buero"].output == "buffer"
+    assert zones["hue"].output == "intercept"
+    # both follow the same curve, each in its own range
+    noon, evening = at(dt.date(2026, 12, 18), 13), at(dt.date(2026, 12, 18), 17, 30)
+    assert zones["buero"].target(noon) == {"brightness": pytest.approx(50)}
+    assert zones["hue"].target(noon) == {"brightness": pytest.approx(90)}
+    expected = curves["buero"].value("brightness", evening)
+    assert zones["buero"].target(evening)["brightness"] == pytest.approx(expected, abs=0.1)

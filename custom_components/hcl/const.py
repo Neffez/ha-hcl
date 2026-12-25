@@ -7,9 +7,19 @@ from typing import Final
 
 DOMAIN: Final = "hcl"
 
+# The file in Home Assistant's config folder that HCL reads and writes.
+CONFIG_FILE: Final = "hcl.yaml"
+
+CONF_RHYTHM: Final = "rhythm"
+CONF_WAKE: Final = "wake"
+CONF_BED: Final = "bed"
 CONF_CURVES: Final = "curves"
 CONF_ZONES: Final = "zones"
-CONF_KEYFRAMES: Final = "keyframes"
+CONF_NAME: Final = "name"
+CONF_GROUP: Final = "group"
+CONF_POINTS: Final = "points"
+CONF_RANGE: Final = "range"
+CONF_ENTITIES: Final = "entities"
 CONF_INTERPOLATION: Final = "interpolation"
 CONF_CURVE: Final = "curve"
 CONF_LIGHTS: Final = "lights"
@@ -28,6 +38,7 @@ CONF_RESET_MANUAL: Final = "reset_manual"
 SERVICE_SET_OVERRIDE: Final = "set_override"
 SERVICE_CLEAR_OVERRIDE: Final = "clear_override"
 SERVICE_RESET_MANUAL: Final = "reset_manual"
+SERVICE_RELOAD: Final = "reload"
 
 STORAGE_KEY: Final = DOMAIN
 STORAGE_VERSION: Final = 1
@@ -72,6 +83,9 @@ ADAPT_TRANSITION: Final = 5
 EXTERNAL_ON_TRANSITION: Final = 1
 # How long an intercepted turn-on waits for the light to report "on".
 INTERCEPT_WINDOW: Final = timedelta(seconds=15)
+
+# A preview from the editor ends by itself if the page stops asking for it.
+PREVIEW_TIMEOUT: Final = timedelta(seconds=30)
 
 # light.turn_on data that sets brightness or colour explicitly.
 EXPLICIT_LIGHT_KEYS: Final = frozenset(

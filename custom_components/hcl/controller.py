@@ -64,7 +64,6 @@ from .const import (
     KELVIN,
     MIN_CHANGE,
     MIN_CHANGE_EXTRA,
-    OUTPUT_BUFFER,
     PREWRITE_DELAY,
     SETTLE_TIME,
     STORAGE_KEY,
@@ -215,22 +214,106 @@ class HclController:
     def __init__(self, hass: HomeAssistant, zones: dict[str, Zone]) -> None:
         """Create the controller; ``async_start`` begins the work."""
         self.hass = hass
-        self.zones = {name: ZoneState(zone) for name, zone in zones.items()}
-        self.lights: dict[str, LightTracker] = {
-            light: LightTracker(light, zone) for zone in zones.values() for light in zone.lights
-        }
-        self._extra_owner: dict[str, tuple[str, str]] = {
+        self.zones: dict[str, ZoneState] = {}
+        self.lights: dict[str, LightTracker] = {}
+        self._extra_owner: dict[str, tuple[str, str]] = {}
+        # Lights the editor shows values on right now (see preview.py).
+        self.previewing: set[str] = set()
+        self._own_contexts: deque[str] = deque(maxlen=256)
+        self._unsubs: list[CALLBACK_TYPE] = []
+        self._state_unsubs: list[CALLBACK_TYPE] = []
+        self._listeners: list[Callable[[], None]] = []
+        self._zones_listeners: list[Callable[[], None]] = []
+        self._started = False
+        self.night = False
+        self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
+        self.set_zones(zones)
+
+    # --- zones ----------------------------------------------------------------
+
+    @callback
+    def set_zones(self, zones: dict[str, Zone]) -> list[LightTracker]:
+        """Use these zones; keep the state of zones and lights that stay.
+
+        Returns the trackers of lights that were not controlled before.
+        """
+        for name, zone_state in self.zones.items():
+            if name not in zones:
+                self._cancel_zone(zone_state)
+        states: dict[str, ZoneState] = {}
+        for name, zone in zones.items():
+            zone_state = self.zones.get(name)
+            if zone_state is None:
+                zone_state = ZoneState(zone)
+            else:
+                zone_state.zone = zone
+                zone_state.extra_sent.clear()
+                if zone_state.override is not None:
+                    try:
+                        zone.check(zone_state.override)
+                    except vol.Invalid as err:
+                        _LOGGER.warning("Dropping override of %s: %s", name, err)
+                        self._set_override(zone_state, None, None)
+            states[name] = zone_state
+
+        owner = {light: zone for zone in zones.values() for light in zone.lights}
+        for light, tracker in self.lights.items():
+            if light not in owner:
+                self._cancel(tracker)
+        added = []
+        lights: dict[str, LightTracker] = {}
+        for light, zone in owner.items():
+            tracker = self.lights.get(light)
+            if tracker is None:
+                tracker = LightTracker(light, zone)
+                added.append(tracker)
+            tracker.zone = zone
+            tracker.prewrite = zone.prewrite
+            lights[light] = tracker
+
+        self.zones, self.lights = states, lights
+        self._extra_owner = {
             entity: (zone.name, channel)
             for zone in zones.values()
             for channel, entities in zone.extra.items()
             for entity in entities
         }
-        self._own_contexts: deque[str] = deque(maxlen=256)
-        self._unsubs: list[CALLBACK_TYPE] = []
-        self._listeners: list[Callable[[], None]] = []
-        self._started = False
-        self.night = False
-        self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
+        return added
+
+    async def async_replace_zones(self, zones: dict[str, Zone]) -> None:
+        """Switch to changed zones while running, without disturbing the lights.
+
+        Lights changed by hand stay as they are; the others move to where their
+        curves are now.
+        """
+        added = self.set_zones(zones)
+        self._save()
+        if self._started:
+            self._track_states()
+            for tracker in added:
+                state = self.hass.states.get(tracker.entity_id)
+                if state is not None and state.state not in _GONE:
+                    # added on purpose, so it follows its curve right away
+                    tracker.mode = Mode.OFF if state.state == STATE_OFF else Mode.ADAPTIVE
+        for listener in list(self._zones_listeners):
+            listener()
+        if self._started:
+            await self.async_update()
+
+    @callback
+    def async_add_zones_listener(self, listener: Callable[[], None]) -> CALLBACK_TYPE:
+        """Call ``listener`` when zones were added, removed or changed."""
+        self._zones_listeners.append(listener)
+        return lambda: self._zones_listeners.remove(listener)
+
+    @callback
+    def _cancel_zone(self, zone_state: ZoneState) -> None:
+        if zone_state.extra_verify_unsub:
+            zone_state.extra_verify_unsub()
+            zone_state.extra_verify_unsub = None
+        if zone_state.override_unsub:
+            zone_state.override_unsub()
+            zone_state.override_unsub = None
 
     # --- lifecycle ------------------------------------------------------------
 
@@ -282,19 +365,7 @@ class HclController:
 
     async def async_start(self) -> None:
         """Subscribe to changes and bring every light in line."""
-        for tracker in self.lights.values():
-            tracker.prewrite = (
-                tracker.zone.prewrite if tracker.zone.output == OUTPUT_BUFFER else frozenset()
-            )
-        self._unsubs.append(
-            async_track_state_change_event(self.hass, list(self.lights), self._on_light_state)
-        )
-        if self._extra_owner:
-            self._unsubs.append(
-                async_track_state_change_event(
-                    self.hass, list(self._extra_owner), self._on_extra_state
-                )
-            )
+        self._track_states()
         self._unsubs.append(
             async_track_time_interval(
                 self.hass, self._async_interval, UPDATE_INTERVAL, name="hcl update"
@@ -304,21 +375,34 @@ class HclController:
         await self._async_initial_sync()
 
     @callback
+    def _track_states(self) -> None:
+        for unsub in self._state_unsubs:
+            unsub()
+        self._state_unsubs = [
+            async_track_state_change_event(self.hass, list(entities), action)
+            for entities, action in (
+                (self.lights, self._on_light_state),
+                (self._extra_owner, self._on_extra_state),
+            )
+            if entities
+        ]
+
+    @callback
     def async_stop(self) -> None:
         """Stop all timers and listeners."""
-        for unsub in self._unsubs:
+        for unsub in [*self._unsubs, *self._state_unsubs]:
             unsub()
         self._unsubs.clear()
+        self._state_unsubs.clear()
         for tracker in self.lights.values():
             self._cancel(tracker)
         for zone_state in self.zones.values():
-            if zone_state.extra_verify_unsub:
-                zone_state.extra_verify_unsub()
-                zone_state.extra_verify_unsub = None
-            if zone_state.override_unsub:
-                zone_state.override_unsub()
-                zone_state.override_unsub = None
+            self._cancel_zone(zone_state)
         self._started = False
+
+    async def async_save_now(self) -> None:
+        """Write pending changes of switches and overrides to disk."""
+        await self._store.async_save(self._data_to_save())
 
     @callback
     def async_add_listener(self, listener: Callable[[], None]) -> CALLBACK_TYPE:
@@ -484,6 +568,8 @@ class HclController:
         for tracker in self._zone_trackers(zone_name):
             if tracker.mode in (Mode.MANUAL, Mode.UNAVAILABLE):
                 continue
+            if tracker.entity_id in self.previewing:
+                continue
             if not force and tracker.settle_until is not None and now_utc < tracker.settle_until:
                 continue
             channels = tracker.prewrite if tracker.mode == Mode.OFF else None
@@ -627,6 +713,34 @@ class HclController:
                     self._notify()
                     return
 
+    # --- preview ----------------------------------------------------------------
+
+    @callback
+    def begin_preview(self, entity_id: str) -> None:
+        """Leave a light to the editor's preview."""
+        self.previewing.add(entity_id)
+        if (tracker := self.lights.get(entity_id)) is not None:
+            self._cancel(tracker)
+
+    @callback
+    def end_preview(self, entity_id: str) -> None:
+        """Take a light back that the preview put back itself."""
+        self.previewing.discard(entity_id)
+
+    async def async_resume(self, entity_id: str) -> bool:
+        """Put a light that is on back on its curve; False if HCL does not control it now."""
+        tracker = self.lights.get(entity_id)
+        if (
+            tracker is None
+            or tracker.mode != Mode.ADAPTIVE
+            or not self.zones[tracker.zone.name].enabled
+        ):
+            return False
+        self.previewing.discard(entity_id)
+        await self._async_send(tracker, self.target(tracker.zone.name))
+        self._schedule_verify(tracker)
+        return True
+
     # --- light state ------------------------------------------------------------
 
     @callback
@@ -732,6 +846,12 @@ class HclController:
         if tracker is None:
             return
         old, new = event.data["old_state"], event.data["new_state"]
+        if tracker.entity_id in self.previewing:
+            was_on = old is not None and old.state == STATE_ON
+            if new is not None and (new.state == STATE_ON or not was_on):
+                return
+            # switched off by someone, or gone: that ends its preview
+            self.previewing.discard(tracker.entity_id)
 
         if new is None or new.state in _GONE:
             self._cancel(tracker)

@@ -288,10 +288,11 @@ async def test_prewrite_kelvin_only(hass: HomeAssistant, lights: Lights, freezer
     controller = await setup_hcl(
         hass,
         stairs={
-            "curve": "day",
             "lights": ["light.stairs"],
+            "brightness": {"curve": "day", "range": [20, 100]},
+            "kelvin": {"curve": "day", "range": [2700, 5000]},
             "output": "buffer",
-            "prewrite": "kelvin",
+            "prewrite": ["kelvin"],
         },
     )
     stairs = lights["stairs"]
@@ -303,16 +304,6 @@ async def test_prewrite_kelvin_only(hass: HomeAssistant, lights: Lights, freezer
     assert stairs.calls == [FULL]
     await advance(hass, freezer, 10)
     assert controller.lights["light.stairs"].mode == Mode.ADAPTIVE
-
-
-async def test_prewrite_needs_buffer(hass: HomeAssistant, lights: Lights) -> None:
-    """prewrite without output: buffer is a config error."""
-    from homeassistant.setup import async_setup_component  # noqa: PLC0415
-
-    from .conftest import hcl_config  # noqa: PLC0415
-
-    config = hcl_config(dining={"prewrite": ["kelvin"]})
-    assert not await async_setup_component(hass, "hcl", config)
 
 
 # --- review fixes -----------------------------------------------------------------
@@ -392,36 +383,18 @@ async def test_extra_entities_with_other_limits(
 ) -> None:
     """Each extra entity is checked against what it got, after its own limits."""
     controller = await setup_hcl(
-        hass, dining={"extra": {"ratio": ["input_number.ratio", "input_number.ratio_b"]}}
+        hass,
+        dining={
+            "extra": {
+                "ratio": {
+                    "curve": "day",
+                    "entities": ["input_number.ratio", "input_number.ratio_b"],
+                }
+            }
+        },
     )
     await turn_on(hass, "light.lamp")
     assert hass.states.get("input_number.ratio").state == "100.0"
     assert hass.states.get("input_number.ratio_b").state == "50.0"
     await advance(hass, freezer, 10)
     assert not controller.zones["dining"].extra_manual
-
-
-async def test_extra_entity_in_two_zones(hass: HomeAssistant, lights: Lights) -> None:
-    """An extra entity can belong to one zone only."""
-    from homeassistant.setup import async_setup_component  # noqa: PLC0415
-
-    from .conftest import hcl_config  # noqa: PLC0415
-
-    config = hcl_config(
-        second={
-            "curve": "day",
-            "lights": ["light.stairs"],
-            "extra": {"ratio": "input_number.ratio"},
-        }
-    )
-    assert not await async_setup_component(hass, "hcl", config)
-
-
-async def test_reserved_zone_name(hass: HomeAssistant, lights: Lights) -> None:
-    """A zone cannot be called night_mode."""
-    from homeassistant.setup import async_setup_component  # noqa: PLC0415
-
-    from .conftest import hcl_config  # noqa: PLC0415
-
-    config = hcl_config(night_mode={"curve": "day", "lights": ["light.stairs"]})
-    assert not await async_setup_component(hass, "hcl", config)

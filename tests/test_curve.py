@@ -16,7 +16,7 @@ from custom_components.hcl.curve import (
     remap,
     smoothstep,
 )
-from custom_components.hcl.sun import AstralSun
+from custom_components.hcl.sun import AstralSun, HouseClock
 
 TZ = ZoneInfo("Europe/Berlin")
 DAY = dt.date(2026, 12, 18)
@@ -240,14 +240,25 @@ def test_nearest_occurrence():
 # --- validation -------------------------------------------------------------
 
 
-def test_validate_rejects_wrong_order():
+def test_list_order_does_not_matter():
+    points = [{"at": "12:00", "brightness": 80}, {"at": "08:00", "brightness": 20}]
+    curve, other = (Curve.parse(p, FakeSun(), TZ) for p in (points, points[::-1]))
+    curve.validate(DAY, days=3)
+    for hour in (3, 9, 13, 20):
+        assert curve.value("brightness", at(hour)) == other.value("brightness", at(hour))
+
+
+def test_validate_rejects_points_at_the_same_time():
     curve = Curve.parse(
-        [{"at": "12:00", "brightness": 80}, {"at": "08:00", "brightness": 20}],
+        [
+            {"at": "12:00", "brightness": 80},
+            {"at": "noon-1:00", "earliest": "12:00", "brightness": 9},
+        ],
         FakeSun(),
         TZ,
         name="kitchen",
     )
-    with pytest.raises(CurveError, match=r"kitchen: brightness keyframes out of order"):
+    with pytest.raises(CurveError, match=r"kitchen: brightness points .* meet or swap"):
         curve.validate(DAY, days=1)
 
 
@@ -279,14 +290,36 @@ def test_validate_finds_seasonal_overlap():
     fixed.validate(dt.date(2026, 6, 1), days=30)
 
 
-def test_validate_checks_wrap_into_next_day():
+def test_validate_finds_overlap_after_midnight():
+    # 9 h after sunset is 05:30 in spring, but past the 06:00 point in summer
+    sun = FakeSun(sunset="20:30", per_day={("sunset", dt.date(2026, 6, 21)): "21:40"})
     curve = Curve.parse(
-        [{"at": "06:00", "brightness": 50}, {"at": "sunset+9:00", "brightness": 10}],
-        FakeSun(sunset="21:30"),
+        [
+            {"at": "06:00", "brightness": 50},
+            {"at": "12:00", "brightness": 80},
+            {"at": "sunset+9:00", "brightness": 10},
+        ],
+        sun,
         TZ,
     )
-    with pytest.raises(CurveError, match="next day's"):
-        curve.validate(DAY, days=1)
+    curve.validate(dt.date(2026, 6, 1), days=20)
+    with pytest.raises(CurveError, match="on 2026-06-21"):
+        curve.validate(dt.date(2026, 6, 1), days=30)
+
+
+def test_wake_and_bed():
+    clock = HouseClock(FakeSun(), TZ, dt.time(6, 30), dt.time(0, 30))
+    curve = Curve.parse(
+        [{"at": "wake+1:00", "value": 100}, {"at": "bed-0:30", "value": 0}],
+        clock,
+        TZ,
+        interpolation="linear",
+    )
+    curve.validate(DAY)
+    assert curve.value("value", at(7, 30)) == 100
+    # bed is 00:30 of the next day, so this point is at midnight
+    assert curve.value("value", at(23, 59)) == pytest.approx(0, abs=0.2)
+    assert curve.value("value", at(15, 45)) == pytest.approx(50)
 
 
 def test_validation_only_per_channel():

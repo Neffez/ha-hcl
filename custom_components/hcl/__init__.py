@@ -2,59 +2,60 @@
 
 from __future__ import annotations
 
-import logging
-
-import voluptuous as vol
-from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, EVENT_HOMEASSISTANT_STOP, Platform
-from homeassistant.core import CoreState, Event, HomeAssistant, callback
-from homeassistant.helpers.discovery import async_load_platform
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
+from homeassistant.core import Event, HomeAssistant, ServiceCall
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.service import async_register_admin_service
+from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.typing import ConfigType
-from homeassistant.util import dt as dt_util
 
-from .config import CONFIG_SCHEMA, build_zones
-from .const import DOMAIN
-from .controller import HclController
-from .intercept import TurnOnInterceptor
-from .sun import AstralSun
+from . import panel, websocket
+from .const import DOMAIN, SERVICE_RELOAD
+from .runtime import HclConfigEntry, HclRuntime
 
-_LOGGER = logging.getLogger(__name__)
-
-__all__ = ["CONFIG_SCHEMA", "DOMAIN", "async_setup"]
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+PLATFORMS = (Platform.SENSOR, Platform.SWITCH)
 
 
-async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Set up HCL from configuration.yaml."""
-    if DOMAIN not in config:
-        return True
-    tz = dt_util.get_default_time_zone()
-    sun = AstralSun(hass.config.latitude, hass.config.longitude, tz, hass.config.elevation or 0)
-    try:
-        zones = await hass.async_add_executor_job(
-            build_zones, config[DOMAIN], sun, tz, dt_util.now().date()
-        )
-    except vol.Invalid as err:
-        _LOGGER.error("Invalid HCL configuration: %s", err)
+async def async_setup(hass: HomeAssistant, _config: ConfigType) -> bool:
+    """Register what does not depend on the config entry being loaded."""
+    websocket.async_register(hass)
+
+    async def reload(_call: ServiceCall) -> None:
+        entries = hass.config_entries.async_loaded_entries(DOMAIN)
+        if not entries:
+            raise ServiceValidationError("HCL is not set up")
+        await entries[0].runtime_data.async_reload()
+
+    async_register_admin_service(hass, DOMAIN, SERVICE_RELOAD, reload)
+    return True
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: HclConfigEntry) -> bool:
+    """Set up HCL."""
+    runtime = HclRuntime(hass)
+    await runtime.async_load()
+    entry.runtime_data = runtime
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    await panel.async_register(hass)
+
+    async def start(_hass: HomeAssistant) -> None:
+        await runtime.async_start()
+
+    async def stop(_event: Event) -> None:
+        await runtime.async_stop()
+
+    entry.async_on_unload(async_at_started(hass, start))
+    entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, stop))
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: HclConfigEntry) -> bool:
+    """Stop HCL and remove its page."""
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         return False
-
-    controller = HclController(hass, zones)
-    await controller.async_load()
-    interceptor = TurnOnInterceptor(hass, controller)
-    hass.data[DOMAIN] = controller
-    for platform in (Platform.SWITCH, Platform.SENSOR):
-        hass.async_create_task(async_load_platform(hass, platform, DOMAIN, {}, config))
-
-    async def start(_event: Event | None = None) -> None:
-        interceptor.install()
-        await controller.async_start()
-
-    @callback
-    def stop(_event: Event) -> None:
-        controller.async_stop()
-        interceptor.remove()
-
-    if hass.state is CoreState.running:
-        await start()
-    else:
-        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, start)
-    hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, stop)
+    panel.async_unregister(hass)
+    await entry.runtime_data.async_stop()
+    await entry.runtime_data.controller.async_save_now()
     return True

@@ -1,16 +1,48 @@
 {
+  "config": {
+    "step": {
+      "user": {
+        "title": "Human Centric Lighting",
+        "description": "Lights follow daily curves of brightness and color temperature. After setting it up, add your lights on the HCL page in the sidebar."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "HCL is already set up."
+    }
+  },
   "services": {
     "set_override": {
       "name": "Set override",
       "description": "Changes a zone's values until cleared or for a while, e.g. more light while cooking.",
       "fields": {
-        "brightness": {"name": "Brightness", "description": "Fixed brightness in %, instead of the curve."},
-        "kelvin": {"name": "Color temperature", "description": "Fixed color temperature in kelvin, instead of the curve."},
-        "brightness_range": {"name": "Brightness range", "description": "Follow the curve, but within [low, high] %."},
-        "kelvin_range": {"name": "Color temperature range", "description": "Follow the curve, but within [low, high] K."},
-        "extra": {"name": "Extra channels", "description": "Fixed values for extra channels, e.g. {down_ratio: 70}."},
-        "duration": {"name": "Duration", "description": "Clear the override after this time. Without it, the override stays until cleared."},
-        "reset_manual": {"name": "Reset manual", "description": "Also take back lights that were changed by hand."}
+        "brightness": {
+          "name": "Brightness",
+          "description": "Fixed brightness in %, instead of the curve."
+        },
+        "kelvin": {
+          "name": "Color temperature",
+          "description": "Fixed color temperature in kelvin, instead of the curve."
+        },
+        "brightness_range": {
+          "name": "Brightness range",
+          "description": "Follow the curve, but within [low, high] %."
+        },
+        "kelvin_range": {
+          "name": "Color temperature range",
+          "description": "Follow the curve, but within [low, high] K."
+        },
+        "extra": {
+          "name": "Extra channels",
+          "description": "Fixed values for extra channels, e.g. {down_ratio: 70}."
+        },
+        "duration": {
+          "name": "Duration",
+          "description": "Clear the override after this time. Without it, the override stays until cleared."
+        },
+        "reset_manual": {
+          "name": "Reset manual",
+          "description": "Also take back lights that were changed by hand."
+        }
       }
     },
     "clear_override": {
@@ -20,6 +52,10 @@
     "reset_manual": {
       "name": "Reset manual changes",
       "description": "Lets a zone's lights that were changed by hand follow the curve again."
+    },
+    "reload": {
+      "name": "Reload",
+      "description": "Reads hcl.yaml again after it was edited by hand."
     }
   }
 }

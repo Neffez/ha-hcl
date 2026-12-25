@@ -5,7 +5,7 @@ description = "Lightweight human centric lighting for Home Assistant, built for 
 requires-python = ">=3.13"
 
 [dependency-groups]
-test = ["pytest-homeassistant-custom-component>=0.13.316"]
+test = ["pytest-homeassistant-custom-component>=0.13.316", "home-assistant-frontend"]
 lint = ["ruff>=0.6"]
 
 [tool.pytest.ini_options]

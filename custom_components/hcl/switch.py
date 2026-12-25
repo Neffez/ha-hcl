@@ -6,16 +6,18 @@ The zone switches also carry the services ``hcl.set_override``,
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 import voluptuous as vol
+from homeassistant.components.switch import DOMAIN as SWITCH_DOMAIN
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_platform
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .config import ADJUSTMENT_FIELDS, Adjustment
 from .const import (
@@ -27,7 +29,8 @@ from .const import (
     SERVICE_SET_OVERRIDE,
 )
 from .controller import HclController, Mode
-from .entity import HclEntity, title
+from .entity import HclEntity, async_sync_entities
+from .runtime import HclConfigEntry
 
 # Only zone switches support the services (the night switch does not).
 ZONE_FEATURE = 1
@@ -55,19 +58,22 @@ SET_OVERRIDE_SCHEMA = vol.All(
 )
 
 
-async def async_setup_platform(
+async def async_setup_entry(
     hass: HomeAssistant,
-    _config: ConfigType,
-    async_add_entities: AddEntitiesCallback,
-    discovery_info: DiscoveryInfoType | None = None,
+    entry: HclConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Create a switch per zone and the night mode switch."""
-    if discovery_info is None:
-        return
-    controller: HclController = hass.data[DOMAIN]
-    entities: list[SwitchEntity] = [ZoneSwitch(controller, name) for name in controller.zones]
-    entities.append(NightSwitch(controller))
-    async_add_entities(entities)
+    controller = entry.runtime_data.controller
+
+    def wanted() -> dict[str, Callable[[], HclEntity]]:
+        switches: dict[str, Callable[[], HclEntity]] = {
+            f"{DOMAIN}_{name}": partial(ZoneSwitch, controller, name) for name in controller.zones
+        }
+        switches[f"{DOMAIN}_night_mode"] = partial(NightSwitch, controller)
+        return switches
+
+    async_sync_entities(hass, entry, SWITCH_DOMAIN, async_add_entities, wanted)
 
     platform = entity_platform.async_get_current_platform()
     platform.async_register_entity_service(
@@ -92,9 +98,19 @@ class ZoneSwitch(HclEntity, SwitchEntity):
 
     def __init__(self, controller: HclController, zone_name: str) -> None:
         """Create the switch of ``zone_name``."""
-        super().__init__(controller, f"{DOMAIN}_{zone_name}", f"HCL {title(zone_name)}")
+        super().__init__(controller, f"{DOMAIN}_{zone_name}")
         self.entity_id = f"switch.{DOMAIN}_{zone_name}"
         self.zone_name = zone_name
+
+    @property
+    def available(self) -> bool:
+        """Whether the zone still exists."""
+        return self.zone_name in self.controller.zones
+
+    @property
+    def name(self) -> str:
+        """The zone's name."""
+        return f"HCL {self.controller.zones[self.zone_name].zone.title}"
 
     @property
     def is_on(self) -> bool:
@@ -111,7 +127,7 @@ class ZoneSwitch(HclEntity, SwitchEntity):
             if tracker.zone.name == self.zone_name
         }
         attributes: dict[str, Any] = {
-            "curve": zone_state.zone.curve.name,
+            "curves": {c: channel.curve.name for c, channel in zone_state.zone.channels.items()},
             "lights": modes,
             "manual": sorted(e for e, mode in modes.items() if mode == Mode.MANUAL),
             "extra_manual": zone_state.extra_manual,
@@ -159,10 +175,11 @@ class NightSwitch(HclEntity, SwitchEntity):
     """Night mode for all zones that define ``night``."""
 
     _attr_icon = "mdi:weather-night"
+    _attr_name = "HCL Night mode"
 
     def __init__(self, controller: HclController) -> None:
         """Create the switch."""
-        super().__init__(controller, f"{DOMAIN}_night_mode", "HCL Night mode")
+        super().__init__(controller, f"{DOMAIN}_night_mode")
         self.entity_id = f"switch.{DOMAIN}_night_mode"
 
     @property

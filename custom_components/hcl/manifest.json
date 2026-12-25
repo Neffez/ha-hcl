@@ -1,12 +1,22 @@
 {
   "domain": "hcl",
   "name": "Human Centric Lighting",
-  "codeowners": ["@Neffez"],
-  "config_flow": false,
-  "dependencies": ["light"],
+  "codeowners": [
+    "@Neffez"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "frontend",
+    "http",
+    "light",
+    "panel_custom",
+    "websocket_api"
+  ],
   "documentation": "https://github.com/Neffez/ha-hcl",
+  "integration_type": "service",
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/Neffez/ha-hcl/issues",
   "requirements": [],
-  "version": "0.1.0"
+  "single_config_entry": true,
+  "version": "0.2.0"
 }

@@ -7,9 +7,10 @@ value at a point in time. Between keyframes the value follows a smooth curve
 keyframe and does not pause at keyframes on a steady rise) or straight lines. The day wraps
 around: the last keyframe of a day blends into the first one of the next day.
 
-A keyframe's time is either a clock time (``"07:30"``) or a sun event with an
-optional offset (``"sunset+1:00"``), optionally limited by ``earliest`` and
-``latest`` clock times.
+A keyframe's time is either a clock time (``"07:30"``) or an event (sunrise,
+noon, sunset, or the house's ``wake`` and ``bed``) with an optional offset
+(``"sunset+1:00"``), optionally limited by ``earliest`` and ``latest`` clock
+times. ``frontend/model.js`` is the same model in JavaScript.
 
 This module is pure Python and has no Home Assistant imports, so it can be
 unit tested and used by tools outside Home Assistant.
@@ -26,16 +27,24 @@ from typing import Literal, Protocol
 
 UTC = dt.UTC
 
-SunEventName = Literal["sunrise", "sunset", "noon"]
-SUN_EVENTS: tuple[SunEventName, ...] = ("sunrise", "sunset", "noon")
+# Sun events, and the house's own: when people get up and go to bed.
+EventName = Literal["sunrise", "sunset", "noon", "wake", "bed"]
+SUN_EVENTS: tuple[EventName, ...] = ("sunrise", "sunset", "noon")
 
 Interpolation = Literal["smooth", "linear"]
+
+# The channel of a curve that has only one (see config.py).
+VALUE = "value"
+
+_DAY = 24 * 3600
+# Two keyframes must stay at least this many seconds apart.
+MIN_GAP = 60
 
 KEYFRAME_TIME_KEYS = frozenset({"at", "earliest", "latest"})
 
 _CLOCK_RE = re.compile(r"^(?P<h>\d{1,2}):(?P<m>\d{2})$")
 _AT_RE = re.compile(
-    r"^(?P<event>sunrise|sunset|noon)\s*"
+    r"^(?P<event>sunrise|sunset|noon|wake|bed)\s*"
     r"(?:(?P<sign>[+-])\s*(?P<h>\d{1,2}):(?P<m>\d{2}))?$"
 )
 
@@ -44,10 +53,10 @@ class CurveError(ValueError):
     """Raised for an invalid curve definition."""
 
 
-class SunProvider(Protocol):
-    """Gives the time of a sun event on a local calendar day."""
+class EventProvider(Protocol):
+    """Gives the time of an event on a local calendar day."""
 
-    def event(self, name: SunEventName, day: dt.date) -> dt.datetime:
+    def event(self, name: EventName, day: dt.date) -> dt.datetime:
         """Return the aware datetime of ``name`` on local ``day``."""
 
 
@@ -104,7 +113,7 @@ class Anchor:
     """When a keyframe happens on a given day."""
 
     clock: dt.time | None = None
-    event: SunEventName | None = None
+    event: EventName | None = None
     offset: dt.timedelta = dt.timedelta()
     earliest: dt.time | None = None
     latest: dt.time | None = None
@@ -122,14 +131,14 @@ class Anchor:
         upper = parse_clock(latest) if latest is not None else None
         if _CLOCK_RE.match(text):
             if lower is not None or upper is not None:
-                msg = f"'earliest'/'latest' only make sense with a sun event, not {text!r}"
+                msg = f"'earliest'/'latest' need an event such as sunset, not {text!r}"
                 raise CurveError(msg)
             return cls(clock=parse_clock(text))
         match = _AT_RE.match(text)
         if not match:
             msg = (
                 f"invalid time {text!r}, expected HH:MM or "
-                "sunrise/sunset/noon with an optional offset like sunset+1:00"
+                "sunrise/sunset/noon/wake/bed with an optional offset like sunset+1:00"
             )
             raise CurveError(msg)
         offset = dt.timedelta()
@@ -152,7 +161,7 @@ class Anchor:
             text += f" (latest {format_clock(self.latest)})"
         return text
 
-    def resolve(self, day: dt.date, sun: SunProvider, tz: dt.tzinfo) -> dt.datetime:
+    def resolve(self, day: dt.date, sun: EventProvider, tz: dt.tzinfo) -> dt.datetime:
         """Return the aware UTC datetime of this anchor on local ``day``."""
         if self.clock is not None:
             return local_datetime(day, self.clock, tz)
@@ -245,7 +254,7 @@ class Curve:
     def __init__(
         self,
         keyframes: Sequence[Keyframe],
-        sun: SunProvider,
+        sun: EventProvider,
         tz: dt.tzinfo,
         *,
         interpolation: Interpolation = "smooth",
@@ -277,7 +286,7 @@ class Curve:
     def parse(
         cls,
         raw: Iterable[Mapping[str, object]],
-        sun: SunProvider,
+        sun: EventProvider,
         tz: dt.tzinfo,
         *,
         interpolation: Interpolation = "smooth",
@@ -309,34 +318,52 @@ class Curve:
         return cached
 
     def validate(self, first_day: dt.date, days: int = 366) -> None:
-        """Check that every channel's keyframes stay in order on every day.
+        """Check that no two keyframes of a channel meet or swap places.
 
-        Sun-anchored keyframes move over the year, so the order is checked for
-        each day from ``first_day`` on, including the wrap into the next day.
+        Sun-anchored keyframes move over the year, so this is checked for each
+        day from ``first_day`` on. The day is a circle (the last keyframe blends
+        into the first one of the next day), so where the list starts does not
+        matter, only that the order around the clock stays the same.
         """
         for channel, indices in self._indices.items():
+            if len(indices) < 2:  # noqa: PLR2004
+                continue
+            wanted: list[int] | None = None
             for shift in range(days):
                 day = first_day + dt.timedelta(days=shift)
-                today = self.resolve_day(day)
-                tomorrow = self.resolve_day(day + dt.timedelta(days=1))
-                times = [today[i] for i in indices] + [tomorrow[indices[0]]]
-                order = [*indices, indices[0]]
-                for pos in range(1, len(times)):
-                    if times[pos] > times[pos - 1]:
-                        continue
-                    prev_kf = self.keyframes[order[pos - 1]].anchor.describe()
-                    this_kf = self.keyframes[order[pos]].anchor.describe()
-                    prev_t = times[pos - 1].astimezone(self.tz).strftime("%H:%M")
-                    this_t = times[pos].astimezone(self.tz).strftime("%H:%M")
-                    which = "next day's " if pos == len(times) - 1 else ""
-                    msg = (
-                        f"{self.name}: {channel} keyframes out of order on {day}: "
-                        f"{which}'{this_kf}' ({this_t}) is not after "
-                        f"'{prev_kf}' ({prev_t}). List keyframes in the order "
-                        "they happen during the day and keep sun-based ones "
-                        "apart with 'earliest'/'latest'."
+                resolved = self.resolve_day(day)
+                clock = {i: self._seconds_of_day(resolved[i]) for i in indices}
+                order = sorted(indices, key=lambda i, clock=clock: clock[i])
+                for pos, index in enumerate(order):
+                    after = order[(pos + 1) % len(order)]
+                    gap = clock[after] - clock[index] + (_DAY if pos + 1 == len(order) else 0)
+                    if gap < MIN_GAP:
+                        raise CurveError(self._too_close(channel, day, index, after))
+                start = order.index(indices[0])
+                order = order[start:] + order[:start]
+                if wanted is None:
+                    wanted = order
+                elif order != wanted:
+                    pairs = zip(order, [*order[1:], order[0]], strict=True)
+                    swapped = next(
+                        (a, b) for a, b in pairs if wanted[(wanted.index(a) + 1) % len(wanted)] != b
                     )
-                    raise CurveError(msg)
+                    raise CurveError(self._too_close(channel, day, *swapped))
+
+    def _seconds_of_day(self, when: dt.datetime) -> float:
+        local = when.astimezone(self.tz)
+        return local.hour * 3600 + local.minute * 60 + local.second + local.microsecond / 1e6
+
+    def _too_close(self, channel: str, day: dt.date, first: int, second: int) -> str:
+        def show(index: int) -> str:
+            when = self.resolve_day(day)[index].astimezone(self.tz)
+            return f"'{self.keyframes[index].anchor.describe()}' ({when:%H:%M})"
+
+        what = "" if channel == VALUE else f"{channel} "
+        return (
+            f"{self.name}: {what}points {show(first)} and {show(second)} meet or swap places "
+            f"on {day}. Keep sun-based points apart with 'earliest'/'latest'."
+        )
 
     def _points(self, channel: str, day: dt.date) -> list[tuple[float, float]]:
         indices = self._indices[channel]
@@ -348,7 +375,7 @@ class Curve:
             points.extend(
                 (times[i].timestamp(), self.keyframes[i].values[channel]) for i in indices
             )
-        return points
+        return sorted(points)
 
     def value(self, channel: str, when: dt.datetime) -> float:
         """Return the value of ``channel`` at aware datetime ``when``."""

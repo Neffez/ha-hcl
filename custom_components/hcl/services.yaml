@@ -3,8 +3,6 @@ set_override:
     entity:
       integration: hcl
       domain: switch
-      supported_features:
-        - 1
   fields:
     brightness:
       selector:
@@ -36,12 +34,9 @@ clear_override:
     entity:
       integration: hcl
       domain: switch
-      supported_features:
-        - 1
 reset_manual:
   target:
     entity:
       integration: hcl
       domain: switch
-      supported_features:
-        - 1
+reload: {}
