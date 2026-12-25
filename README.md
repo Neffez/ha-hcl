@@ -14,8 +14,8 @@ more, but it fits KNX/DALI gateways poorly:
 
 - **Pre-set while off.** A KNX/DALI gateway that keeps the values it gets while
   a light is off switches on with them. HCL keeps them current, so a wall switch
-  turns the light on with the right values and nothing is sent at switch-on.
-  That also works while Home Assistant is down.
+  turns the light on with the right values, even while Home Assistant is down.
+  If the gateway keeps only the colour, HCL adds the brightness at once.
 - **Manual control until off.** Any change that HCL did not send pauses the
   light until it is switched off. Detection compares values, not contexts:
   KNX feedback telegrams never carry Home Assistant's context.
@@ -60,17 +60,21 @@ Lights without such a buffer (Hue, WiZ) get their values with the
   nothing at switch-on.
 
   Only use this where the device really stores values while off and does not
-  switch on with them. On an MDT DALI Control gateway set the group to
-  *Einschalten via Dimmen: Einschalten mit Dimmobjekt* and *Einschaltwert:
-  letzter Wert*; the colour temperature's *Verhalten beim Einschalten* stays at
-  *Behalte letzten Objektwert*.
-
-  If a light comes on with the values it had before it was switched off instead
-  of the ones written meanwhile, HCL corrects it after a second and says so once
-  in the log. That stops for good once the light has come on right.
+  switch on with them. If a light comes on with the values it had before it was
+  switched off instead of the ones written meanwhile, HCL corrects it after a
+  second and says so once in the log. That stops for good once the light has
+  come on right.
 - **Only the colour beforehand** (`buffer` with `prewrite: [kelvin]`): for
-  devices that drop the brightness while off. HCL corrects it right after the
-  light is switched on.
+  devices that keep the colour temperature but not the brightness while off.
+  HCL sends the brightness the moment the light reports that it is on.
+
+  This is the one for groups of an **MDT DALI Control gateway** (SCN-DA641P.04S).
+  Set *Einschaltwert* to a fixed low value, about the light's *dark* value: the
+  light then never flashes up too bright in the evening, and still switches on
+  while Home Assistant is down. Keep *Einschalten via Dimmen* at *Nein* or
+  *Einschalten mit Dimmobjekt*, and the colour temperature's *Verhalten beim
+  Einschalten* at *Behalte letzten Objektwert*. (*Einschaltwert: letzter Wert* is
+  the brightness before the last switch-off; what was sent since is ignored.)
 
 While a light is on, HCL moves it along the curve. If anyone changes it (wall
 dimmer, app, automation), HCL leaves it alone **until it is switched off**.
