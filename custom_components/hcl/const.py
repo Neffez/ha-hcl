@@ -43,6 +43,8 @@ SERVICE_RELOAD: Final = "reload"
 STORAGE_KEY: Final = DOMAIN
 STORAGE_VERSION: Final = 1
 STORAGE_SAVE_DELAY: Final = 5
+# The times to get up and go to bed as the time entities have them.
+RHYTHM_STORAGE_KEY: Final = f"{DOMAIN}.rhythm"
 
 # How a zone's lights get their values (see README):
 # buffer: written while the light is off; the device (e.g. a KNX/DALI gateway set

@@ -353,3 +353,104 @@ async def test_preview_switched_off_at_the_wall(
     await hass.async_block_till_done()
     assert not kitchen.is_on
     assert controller(hass).lights["light.kitchen"].mode == Mode.OFF
+
+
+# --- getting up and going to bed ----------------------------------------------------------
+
+WAKE, BED = "time.hcl_wake_time", "time.hcl_bed_time"
+
+
+def rhythm_config() -> dict[str, Any]:
+    """Return a config whose curve depends on both times."""
+    config = hcl_config()
+    config["rhythm"] = {"wake": "06:30", "bed": "23:00"}
+    config["curves"]["day"]["points"] = [
+        {"at": "wake", "value": 0},
+        {"at": "wake+8:00", "value": 100},
+        {"at": "bed", "value": 0},
+    ]
+    return config
+
+
+async def set_time(hass: HomeAssistant, entity_id: str, value: str) -> None:
+    """Change a time as an automation would."""
+    await hass.services.async_call(
+        "time", "set_value", {"entity_id": entity_id, "time": value}, blocking=True
+    )
+    await hass.async_block_till_done()
+
+
+async def test_time_entities_move_the_curve(
+    hass: HomeAssistant, lights: Lights, editor: Editor, config_file: Path
+) -> None:
+    """Lights follow a new time at once; the file stays as it is."""
+    assert (await editor.save(rhythm_config()))["success"]
+    await hass.async_block_till_done()
+    assert hass.states.get(WAKE).state == "06:30:00"
+    assert hass.states.get(BED).state == "23:00:00"
+    # 12:00 is 5.5 of 8 hours after getting up
+    assert float(hass.states.get("sensor.hcl_kitchen_brightness").state) == 75.0
+    before = config_file.read_text(encoding="utf-8")
+    lights["kitchen"].calls.clear()
+
+    await set_time(hass, WAKE, "08:00:00")
+    assert hass.states.get(WAKE).state == "08:00:00"
+    assert float(hass.states.get("sensor.hcl_kitchen_brightness").state) == 60.0
+    assert lights["kitchen"].calls[-1]["brightness"] == 153
+    assert config_file.read_text(encoding="utf-8") == before
+    assert (await editor.get())["config"]["rhythm"] == {"wake": "08:00", "bed": "23:00"}
+
+
+async def test_time_that_does_not_fit_is_refused(
+    hass: HomeAssistant, lights: Lights, editor: Editor
+) -> None:
+    """Points would swap places: the old time stays."""
+    config = rhythm_config()
+    config["curves"]["day"]["points"][1] = {"at": "noon", "value": 100}
+    assert (await editor.save(config))["success"]
+    await hass.async_block_till_done()
+    with pytest.raises(HomeAssistantError, match="swap places"):
+        await set_time(hass, WAKE, "13:30:00")
+    assert hass.states.get(WAKE).state == "06:30:00"
+
+
+async def test_times_and_the_editor(
+    hass: HomeAssistant, lights: Lights, editor: Editor, config_file: Path
+) -> None:
+    """Saving something else keeps an automation's time; editing the time wins."""
+    assert (await editor.save(rhythm_config()))["success"]
+    await set_time(hass, WAKE, "08:00:00")
+    config = rhythm_config()  # the editor still has the old time
+    config["zones"]["kitchen"]["name"] = "Neu"
+    answer = await editor.send(
+        "config/save", config=config, revision=editor.revision, keep_rhythm=True
+    )
+    assert answer["result"]["config"]["rhythm"]["wake"] == "08:00"
+    editor.revision = answer["result"]["revision"]
+    assert hass.states.get(WAKE).state == "08:00:00"
+    assert "wake: '06:30'" in config_file.read_text(encoding="utf-8")
+
+    config["rhythm"]["wake"] = "07:00"
+    assert (await editor.save(config))["success"]
+    await hass.async_block_till_done()
+    assert hass.states.get(WAKE).state == "07:00:00"
+    assert "wake: '07:00'" in config_file.read_text(encoding="utf-8")
+
+
+async def test_times_survive_a_restart(
+    hass: HomeAssistant, lights: Lights, editor: Editor, config_file: Path
+) -> None:
+    """Unless the file got other times by hand."""
+    assert (await editor.save(rhythm_config()))["success"]
+    await set_time(hass, WAKE, "08:00:00")
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(WAKE).state == "08:00:00"
+    assert float(hass.states.get("sensor.hcl_kitchen_brightness").state) == 60.0
+
+    text = config_file.read_text(encoding="utf-8").replace("wake: '06:30'", "wake: '07:00'")
+    config_file.write_text(text, encoding="utf-8")
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(WAKE).state == "07:00:00"

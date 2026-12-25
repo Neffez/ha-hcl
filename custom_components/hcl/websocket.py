@@ -49,7 +49,7 @@ async def ws_get(
     connection.send_result(
         msg["id"],
         {
-            "config": runtime.config,
+            "config": runtime.current_config,
             "revision": runtime.revision,
             "error": runtime.error,
             "path": str(runtime.file.path),
@@ -65,6 +65,8 @@ async def ws_get(
         vol.Required("type"): "hcl/config/save",
         vol.Required("config"): dict,
         vol.Required("revision"): str,
+        # the times to get up and go to bed were not edited
+        vol.Optional("keep_rhythm", default=False): bool,
     }
 )
 @websocket_api.require_admin
@@ -76,13 +78,15 @@ async def ws_save(
     if (runtime := _runtime(hass, connection, msg)) is None:
         return
     try:
-        await runtime.async_save(msg["config"], msg["revision"])
+        await runtime.async_save(msg["config"], msg["revision"], keep_rhythm=msg["keep_rhythm"])
     except ConfigFileError as err:
         connection.send_error(msg["id"], ERR_INVALID, str(err))
     except ConfigConflictError as err:
         connection.send_error(msg["id"], ERR_CONFLICT, str(err))
     else:
-        connection.send_result(msg["id"], {"config": runtime.config, "revision": runtime.revision})
+        connection.send_result(
+            msg["id"], {"config": runtime.current_config, "revision": runtime.revision}
+        )
 
 
 @websocket_api.websocket_command(

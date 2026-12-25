@@ -159,6 +159,28 @@ Actions, targeting zone switches:
 
 Zone switches, overrides and night mode survive a restart.
 
+`time.hcl_wake_time` and `time.hcl_bed_time` are the times that points on
+*getting up* and *going to bed* depend on. Change them on a dashboard or with an
+automation; the curves follow at once. A time that would make points of a curve
+swap places is refused. `hcl.yaml` keeps the times set in the editor; changing
+them there replaces the entities' values.
+
+```yaml
+# sleep in at the weekend
+- triggers:
+    - trigger: time
+      at: "21:00:00"
+  conditions:
+    - condition: time
+      weekday: [fri, sun]
+  actions:
+    - action: time.set_value
+      target:
+        entity_id: time.hcl_wake_time
+      data:
+        time: "{{ '08:30:00' if now().weekday() == 4 else '06:30:00' }}"
+```
+
 ## Migrating from Adaptive Lighting
 
 `tools/al_to_hcl.py` turns an Adaptive Lighting YAML config into curves and

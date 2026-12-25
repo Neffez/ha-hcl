@@ -339,8 +339,7 @@ class Curve:
                     gap = clock[after] - clock[index] + (_DAY if pos + 1 == len(order) else 0)
                     if gap < MIN_GAP:
                         raise CurveError(self._too_close(channel, day, index, after))
-                start = order.index(indices[0])
-                order = order[start:] + order[:start]
+                order = self._from_first(order)
                 if wanted is None:
                     wanted = order
                 elif order != wanted:
@@ -349,6 +348,18 @@ class Curve:
                         (a, b) for a, b in pairs if wanted[(wanted.index(a) + 1) % len(wanted)] != b
                     )
                     raise CurveError(self._too_close(channel, day, *swapped))
+
+    def order(self, channel: str, day: dt.date) -> list[int]:
+        """Return the channel's keyframes in their order around the clock."""
+        resolved = self.resolve_day(day)
+        return self._from_first(
+            sorted(self._indices[channel], key=lambda i: self._seconds_of_day(resolved[i]))
+        )
+
+    @staticmethod
+    def _from_first(order: list[int]) -> list[int]:
+        start = order.index(min(order))
+        return order[start:] + order[:start]
 
     def _seconds_of_day(self, when: dt.datetime) -> float:
         local = when.astimezone(self.tz)

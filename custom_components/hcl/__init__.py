@@ -15,7 +15,7 @@ from .const import DOMAIN, SERVICE_RELOAD
 from .runtime import HclConfigEntry, HclRuntime
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
-PLATFORMS = (Platform.SENSOR, Platform.SWITCH)
+PLATFORMS = (Platform.SENSOR, Platform.SWITCH, Platform.TIME)
 
 
 async def async_setup(hass: HomeAssistant, _config: ConfigType) -> bool:

@@ -962,11 +962,16 @@ class HclPanel extends HTMLElement {
         type: "hcl/config/save",
         config: model.writeConfig(sent),
         revision: session.revision,
+        keep_rhythm: JSON.stringify(sent.rhythm) === JSON.stringify(session.saved.rhythm),
       });
       /* saving ends a preview */
       this.#endPreview();
       session.revision = answer.revision;
-      session.saved = sent;
+      /* an automation may have changed the times meanwhile */
+      const { rhythm } = model.readConfig(answer.config);
+      if (JSON.stringify(session.config.rhythm) === JSON.stringify(sent.rhythm))
+        session.config.rhythm = structuredClone(rhythm);
+      session.saved = { ...sent, rhythm };
       this.#notice("");
       this.#draw();
       this.$("state").textContent = this.#dirty() ? this.t("unsaved") : this.t("saved");

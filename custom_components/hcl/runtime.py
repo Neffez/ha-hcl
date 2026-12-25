@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import logging
 from typing import Any
@@ -9,13 +10,14 @@ from typing import Any
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .config import Zone, build_zones
-from .const import CONFIG_FILE
+from .const import CONF_RHYTHM, CONFIG_FILE, RHYTHM_STORAGE_KEY, STORAGE_VERSION
 from .controller import HclController
-from .curve import CurveError
+from .curve import VALUE, CurveError
 from .intercept import TurnOnInterceptor
 from .preview import Preview
 from .store import ConfigFile, ConfigFileError, check
@@ -45,12 +47,21 @@ class HclRuntime:
         self.revision = ""
         # Why the file could not be used; nothing is written while this is set.
         self.error: str | None = None
+        # When people get up and go to bed now: the file's times, until a time
+        # entity changes them. They are kept apart from the file, so a weekend
+        # neither changes the file nor gets in the editor's way.
+        self.rhythm: dict[str, str] = self.config[CONF_RHYTHM]
+        self._rhythm_store: Store[dict[str, dict[str, str]]] = Store(
+            hass, STORAGE_VERSION, RHYTHM_STORAGE_KEY
+        )
+        self._lock = asyncio.Lock()
         self.controller = HclController(hass, {})
         self.interceptor = TurnOnInterceptor(hass, self.controller)
         self.preview = Preview(hass, self.controller)
 
     async def async_load(self) -> None:
         """Read the file and the saved switch states; a broken file means no zones."""
+        saved = await self._rhythm_store.async_load() or {}
         try:
             config, revision, zones = await self._async_read()
         except ConfigFileError as err:
@@ -58,6 +69,13 @@ class HclRuntime:
             _LOGGER.error("Cannot use %s: %s", self.file.path, err)
         else:
             self.config, self.revision = config, revision
+            self.rhythm = config[CONF_RHYTHM]
+            if saved.get("file") == self.rhythm and saved["now"] != self.rhythm:
+                try:
+                    zones = await self.async_build(config, saved["now"])
+                    self.rhythm = saved["now"]
+                except ConfigFileError as err:
+                    _LOGGER.warning("Using the times of %s again: %s", self.file.path, err)
             self.controller.set_zones(zones)
         await self.controller.async_load()
 
@@ -81,22 +99,69 @@ class HclRuntime:
             self.error = str(err)
             raise HomeAssistantError(f"Cannot use {self.file.path}: {err}") from err
         self.error = None
-        await self._async_apply(config, revision, zones)
+        await self._async_apply(config, revision, zones, config[CONF_RHYTHM])
 
-    async def async_save(self, raw: Any, revision: str) -> None:
-        """Check, write and apply a configuration from the editor."""
+    @property
+    def current_config(self) -> dict[str, Any]:
+        """The configuration with the times that apply now."""
+        return {**self.config, CONF_RHYTHM: self.rhythm}
+
+    async def async_set_time(self, name: str, value: dt.time) -> None:
+        """Change ``wake`` or ``bed`` (from a time entity)."""
+        async with self._lock:
+            rhythm = {**self.rhythm, name: value.strftime("%H:%M")}
+            try:
+                zones = await self.async_build(self.config, rhythm)
+                self._check_order(zones)
+            except ConfigFileError as err:
+                raise ServiceValidationError(f"{value:%H:%M} does not work: {err}") from err
+            self.rhythm = rhythm
+            await self._async_save_rhythm()
+            await self.controller.async_replace_zones(zones)
+
+    def _check_order(self, zones: dict[str, Zone]) -> None:
+        """Points in another order would be a different curve, not a shifted one."""
+        today = dt_util.now().date()
+        for name, zone in zones.items():
+            for key, channel in self.controller.zones[name].zone.channels.items():
+                changed = zone.channels[key].curve
+                if changed.order(VALUE, today) != channel.curve.order(VALUE, today):
+                    raise ConfigFileError(f"curve {changed.name}: points would swap places")
+
+    async def _async_save_rhythm(self) -> None:
+        await self._rhythm_store.async_save({"file": self.config[CONF_RHYTHM], "now": self.rhythm})
+
+    async def async_save(self, raw: Any, revision: str, *, keep_rhythm: bool = False) -> None:
+        """Check, write and apply a configuration from the editor.
+
+        With ``keep_rhythm`` the times were not edited: those that apply now
+        stay, and so do the file's.
+        """
+        async with self._lock:
+            await self._async_save(raw, revision, keep_rhythm=keep_rhythm)
+
+    async def _async_save(self, raw: Any, revision: str, *, keep_rhythm: bool) -> None:
         if self.error is not None:
             raise ConfigConflictError(f"{self.file.path} has an error: {self.error}")
         config = check(raw)
-        zones = await self.async_build(config)
+        rhythm = config[CONF_RHYTHM]
+        if keep_rhythm:
+            config[CONF_RHYTHM] = self.config[CONF_RHYTHM]
+            rhythm = self.rhythm
+            await self.async_build(config)  # the file must work by itself
+        zones = await self.async_build(config, rhythm)
         found = await self.hass.async_add_executor_job(self.file.revision)
         if revision != self.revision or found != self.revision:
             raise ConfigConflictError("The configuration was changed elsewhere in the meantime")
         new_revision = await self.hass.async_add_executor_job(self.file.save, config)
-        await self._async_apply(config, new_revision, zones)
+        await self._async_apply(config, new_revision, zones, rhythm)
 
-    async def async_build(self, config: dict[str, Any]) -> dict[str, Zone]:
+    async def async_build(
+        self, config: dict[str, Any], rhythm: dict[str, str] | None = None
+    ) -> dict[str, Zone]:
         """Return the zones of a checked configuration or raise ConfigFileError."""
+        if rhythm is not None:
+            config = {**config, CONF_RHYTHM: rhythm}
         try:
             return await self.hass.async_add_executor_job(
                 build_zones, config, self.sun, self.tz, dt_util.now().date()
@@ -109,10 +174,15 @@ class HclRuntime:
         return config, revision, await self.async_build(config)
 
     async def _async_apply(
-        self, config: dict[str, Any], revision: str, zones: dict[str, Zone]
+        self,
+        config: dict[str, Any],
+        revision: str,
+        zones: dict[str, Zone],
+        rhythm: dict[str, str],
     ) -> None:
         await self.preview.async_stop()
-        self.config, self.revision = config, revision
+        self.config, self.revision, self.rhythm = config, revision, rhythm
+        await self._async_save_rhythm()
         await self.controller.async_replace_zones(zones)
 
     def sun_table(self, year: int) -> dict[str, list[float | None]]:
