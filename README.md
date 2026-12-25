@@ -71,7 +71,10 @@ Lights without such a buffer (Hue, WiZ) get their values with the
 While a light is on, HCL moves it along the curve. If anyone changes it (wall
 dimmer, app, automation), HCL leaves it alone **until it is switched off**.
 Changes are recognised by value: 8 seconds after a change HCL compares what the
-light reports with what it sent.
+light reports with what it sent. A light that merely stops at its own limit
+(a gateway with a minimum of 5 % that was sent 1 %) does not count as changed. If
+such a light is switched on at its limit, HCL recognises that from the second
+time on; better set its *dark* value to what it can reach.
 
 ## The file `hcl.yaml`
 

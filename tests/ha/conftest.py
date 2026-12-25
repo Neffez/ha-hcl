@@ -70,6 +70,7 @@ class FakeLight(LightEntity):
         self.buffered = buffered
         self.keeps_brightness = keeps_brightness
         self.fail = False
+        self.minimum = 0  # lowest brightness (0-255) the ballast can show
         self.calls: list[dict[str, Any]] = []
         if buffered:
             self._attr_supported_color_modes = {ColorMode.COLOR_TEMP}
@@ -101,7 +102,7 @@ class FakeLight(LightEntity):
 
     def _store(self, values: dict[str, Any]) -> None:
         if ATTR_BRIGHTNESS in values:
-            self._attr_brightness = values[ATTR_BRIGHTNESS]
+            self._attr_brightness = max(values[ATTR_BRIGHTNESS], self.minimum)
         if ATTR_COLOR_TEMP_KELVIN in values:
             self._attr_color_temp_kelvin = values[ATTR_COLOR_TEMP_KELVIN]
             self._attr_color_mode = ColorMode.COLOR_TEMP

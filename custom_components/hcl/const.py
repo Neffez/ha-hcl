@@ -67,6 +67,10 @@ MIN_CHANGE_EXTRA: Final = 1.0
 # counts as "as sent" (rounding in KNX, DALI and Hue).
 TOLERANCE: Final = {BRIGHTNESS: 2.5, KELVIN: 75.0}
 TOLERANCE_EXTRA: Final = 2.0
+# A light's own minimum brightness (see LightTracker.floor) is at most this, and
+# two reports of it differ by at most that.
+FLOOR_MAX: Final = 10.0
+FLOOR_MATCH: Final = 0.5
 # After a light changes, wait this long for it to settle before judging
 # whether someone else changed it; no adaptation is sent meanwhile.
 SETTLE_TIME: Final = timedelta(seconds=8)

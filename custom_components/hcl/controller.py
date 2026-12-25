@@ -61,6 +61,8 @@ from .const import (
     ADOPT_WINDOW,
     BRIGHTNESS,
     EXTERNAL_ON_TRANSITION,
+    FLOOR_MATCH,
+    FLOOR_MAX,
     KELVIN,
     MIN_CHANGE,
     MIN_CHANGE_EXTRA,
@@ -102,6 +104,15 @@ class LightTracker:
     mode: Mode = Mode.UNAVAILABLE
     # What the light got last from HCL, in its own units (brightness %, kelvin).
     expected: dict[str, float] | None = None
+    # Where the light was when HCL sent that, or since then got to. A light that
+    # stops between here and ``expected`` met its own limit, nobody changed it.
+    reached: dict[str, float] = field(default_factory=dict)
+    # Lowest brightness (%) the light can show, if it does not reach 1 %, and
+    # the value that would be it if the next switch-on shows it again.
+    floor: float | None = None
+    floor_seen: float | None = None
+    # Darkest settled brightness (%) seen: the minimum cannot be above it.
+    darkest: float = 100.0
     settle_until: dt.datetime | None = None
     verify_unsub: CALLBACK_TYPE | None = None
     prewrite_unsub: CALLBACK_TYPE | None = None
@@ -177,19 +188,24 @@ def payload_values(payload: dict[str, int]) -> dict[str, float]:
 
 
 def deviation(
-    expected: dict[str, float], actual: dict[str, float]
+    expected: dict[str, float],
+    actual: dict[str, float],
+    reached: dict[str, float] | None = None,
 ) -> tuple[str, float | None, float] | None:
     """Return the first channel where a light is not as expected, or None.
 
-    A colour temperature the light no longer reports (it was set to a colour)
-    is a deviation too.
+    Values on the way from ``reached`` to ``expected`` are fine. A colour
+    temperature the light no longer reports (it was set to a colour) is a
+    deviation too.
     """
     for channel, value in expected.items():
         if channel not in actual:
             if channel == KELVIN:
                 return channel, None, value
             continue
-        if abs(actual[channel] - value) > TOLERANCE[channel]:
+        start = (reached or {}).get(channel, value)
+        tolerance = TOLERANCE[channel]
+        if not min(start, value) - tolerance <= actual[channel] <= max(start, value) + tolerance:
             return channel, actual[channel], value
     return None
 
@@ -321,6 +337,9 @@ class HclController:
         """Restore zone switches, overrides and night mode from the last run."""
         data = await self._store.async_load() or {}
         self.night = bool(data.get("night", False))
+        for light, floor in data.get("floors", {}).items():
+            if light in self.lights:
+                self.lights[light].floor = float(floor)
         now = dt_util.utcnow()
         for name, saved in data.get("zones", {}).items():
             zone_state = self.zones.get(name)
@@ -361,7 +380,8 @@ class HclController:
                     ),
                 }
             zones[name] = saved
-        return {"night": self.night, "zones": zones}
+        floors = {light: t.floor for light, t in self.lights.items() if t.floor is not None}
+        return {"night": self.night, "zones": zones, "floors": floors}
 
     async def async_start(self) -> None:
         """Subscribe to changes and bring every light in line."""
@@ -613,6 +633,16 @@ class HclController:
             _LOGGER.warning("Could not update %s: %s", tracker.entity_id, err)
         else:
             tracker.expected = payload_values(payload)
+            tracker.reached = light_values(state)
+            self._note_reached(tracker)
+
+    @callback
+    def _note_reached(self, tracker: LightTracker) -> None:
+        """Remember that the light got to where HCL sent it."""
+        actual = light_values(self.hass.states.get(tracker.entity_id))
+        for channel, value in (tracker.expected or {}).items():
+            if channel in actual and abs(actual[channel] - value) <= TOLERANCE[channel]:
+                tracker.reached[channel] = actual[channel]
 
     # --- extra channels -------------------------------------------------------------
 
@@ -774,8 +804,20 @@ class HclController:
         state = self.hass.states.get(tracker.entity_id)
         if state is None or state.state != STATE_ON:
             return
-        found = deviation(tracker.expected, light_values(state))
-        if found is not None:
+        actual_values = light_values(state)
+        found = deviation(tracker.expected, actual_values, tracker.reached)
+        if found is not None and self._stopped_at_floor(tracker, actual_values):
+            limited = {**tracker.expected, BRIGHTNESS: actual_values[BRIGHTNESS]}
+            found = deviation(limited, actual_values, tracker.reached)
+        if found is None:
+            tracker.reached = actual_values
+            brightness = actual_values.get(BRIGHTNESS)
+            if brightness is not None:
+                tracker.darkest = min(tracker.darkest, brightness)
+            if tracker.floor is not None and tracker.darkest < tracker.floor - FLOOR_MATCH:
+                tracker.floor = None  # it does go lower
+                self._save()
+        else:
             channel, actual, expected = found
             _LOGGER.info(
                 "%s changed by hand (%s %s instead of %.0f), leaving it alone until it is off",
@@ -786,6 +828,38 @@ class HclController:
             )
             tracker.mode = Mode.MANUAL
             self._notify()
+
+    @callback
+    def _stopped_at_floor(self, tracker: LightTracker, actual: dict[str, float]) -> bool:
+        """Whether a light that came on too bright just cannot go lower.
+
+        A gateway or driver with a minimum shows that instead of the 1 % it was
+        given. Someone dimming right after switching on looks the same, so the
+        same low value must show at two switch-ons before it counts.
+        """
+        expected = (tracker.expected or {}).get(BRIGHTNESS)
+        brightness = actual.get(BRIGHTNESS)
+        if (
+            expected is None
+            or brightness is None
+            or BRIGHTNESS in tracker.reached  # it has been on for a while
+            or not expected < brightness <= FLOOR_MAX
+            or brightness > tracker.darkest + FLOOR_MATCH  # it can be darker
+        ):
+            return False
+        if tracker.floor is not None and abs(brightness - tracker.floor) <= FLOOR_MATCH:
+            return True
+        if tracker.floor_seen is None or abs(brightness - tracker.floor_seen) > FLOOR_MATCH:
+            tracker.floor_seen = brightness
+            return False
+        tracker.floor = brightness
+        _LOGGER.info(
+            "%s does not get darker than %.0f %%; set that as its lowest brightness",
+            tracker.entity_id,
+            brightness,
+        )
+        self._save()
+        return True
 
     @callback
     def _adopt(self, tracker: LightTracker, state: State) -> None:
@@ -813,6 +887,8 @@ class HclController:
             else:
                 low = min(sample[channel] for sample in samples) - TOLERANCE[channel]
                 high = max(sample[channel] for sample in samples) + TOLERANCE[channel]
+                if channel == BRIGHTNESS and tracker.floor is not None:
+                    high = max(high, tracker.floor + FLOOR_MATCH)
                 close = low <= actual[channel] <= high
             if not close:
                 break
@@ -874,6 +950,7 @@ class HclController:
                 self._switched_on(tracker)
             elif tracker.mode == Mode.ADAPTIVE:
                 # an attribute changed
+                self._note_reached(tracker)
                 self._schedule_verify(tracker)
 
     @callback
@@ -901,6 +978,7 @@ class HclController:
         intercepted = tracker.intercepted_until is not None and now < tracker.intercepted_until
         tracker.explicit_until = None
         tracker.intercepted_until = None
+        tracker.reached = {}
         if explicit:
             tracker.mode = Mode.MANUAL
             self._notify()

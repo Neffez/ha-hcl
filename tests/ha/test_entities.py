@@ -201,6 +201,7 @@ async def test_state_is_restored(
         "version": 1,
         "key": DOMAIN,
         "data": {
+            "floors": {"light.kitchen": 5.0, "light.gone": 5.0},
             "night": True,
             "zones": {
                 "kitchen": {
@@ -223,7 +224,8 @@ async def test_state_is_restored(
             },
         },
     }
-    await setup_hcl(hass, **NIGHT)
+    controller = await setup_hcl(hass, **NIGHT)
+    assert controller.lights["light.kitchen"].floor == 5.0
     assert state(hass, "switch.hcl_night_mode") == "on"
     assert state(hass, "switch.hcl_dining") == "off"
     assert hass.states.get("switch.hcl_dining").attributes["override"] is None

@@ -398,3 +398,136 @@ async def test_extra_entities_with_other_limits(
     assert hass.states.get("input_number.ratio_b").state == "50.0"
     await advance(hass, freezer, 10)
     assert not controller.zones["dining"].extra_manual
+
+
+# --- lights that cannot reach a value ---------------------------------------------
+
+DARK = {"brightness": {"curve": "day", "range": [1, 100]}}
+
+
+async def test_light_that_stops_at_its_minimum_is_not_manual(
+    hass: HomeAssistant, lights: Lights, freezer: Any
+) -> None:
+    """The gateway does not go below 5 %: that is nobody's change."""
+    kitchen = lights["kitchen"]
+    kitchen.minimum = 13
+    controller = await setup_hcl(hass, kitchen=DARK)
+    tracker = controller.lights["light.kitchen"]
+    kitchen.physical(on=True)
+    await hass.async_block_till_done()
+    # down to 1 % at 20:00; the colour still changes while the brightness is stuck
+    for _ in range(33):
+        await advance(hass, freezer, 15 * 60)
+        await advance(hass, freezer, 10)
+        assert tracker.mode == Mode.ADAPTIVE
+    assert kitchen.calls[-1]["brightness"] == 3
+    assert kitchen.brightness == 13
+
+    kitchen.physical(brightness=60)  # now someone does change it
+    await hass.async_block_till_done()
+    await advance(hass, freezer, 10)
+    assert tracker.mode == Mode.MANUAL
+
+
+async def test_minimum_is_learned_from_switching_on(
+    hass: HomeAssistant, lights: Lights, freezer: Any, hass_storage: dict[str, Any]
+) -> None:
+    """The same low value at two switch-ons is the light's minimum, not a hand."""
+    kitchen = lights["kitchen"]
+    kitchen.minimum = 13
+    controller = await setup_hcl(hass, kitchen=DARK)
+    tracker = controller.lights["light.kitchen"]
+    await advance(hass, freezer, 9 * 3600)  # 21:00: 1 % is written while off
+
+    async def switch(on: bool) -> None:
+        kitchen.physical(on=on)
+        await hass.async_block_till_done()
+        await advance(hass, freezer, 10)
+
+    await switch(True)
+    assert tracker.mode == Mode.MANUAL  # could be someone's hand: rather leave it alone
+    await switch(False)
+    await switch(True)
+    assert tracker.mode == Mode.ADAPTIVE
+    assert tracker.floor == 13 * 100 / 255
+    await advance(hass, freezer, 10)  # saved with a delay
+    assert hass_storage["hcl"]["data"]["floors"] == {"light.kitchen": tracker.floor}
+
+    kitchen.physical(brightness=40)
+    await hass.async_block_till_done()
+    await advance(hass, freezer, 10)
+    assert tracker.mode == Mode.MANUAL
+
+    # a light that does go lower has no such minimum (any more)
+    await switch(False)
+    kitchen.minimum = 0
+    await advance(hass, freezer, 60)
+    kitchen.physical(on=False, brightness=3)
+    await switch(True)
+    assert tracker.mode == Mode.ADAPTIVE
+    assert tracker.floor is None
+
+
+async def test_brighter_values_are_not_learned(
+    hass: HomeAssistant, lights: Lights, freezer: Any
+) -> None:
+    """A button that always gives 30 % stays a manual change, however often."""
+    kitchen = lights["kitchen"]
+    controller = await setup_hcl(hass, kitchen=DARK)
+    await advance(hass, freezer, 9 * 3600)
+    for _ in range(3):
+        kitchen.physical(on=True)
+        await hass.async_block_till_done()
+        kitchen.physical(brightness=77)
+        await hass.async_block_till_done()
+        await advance(hass, freezer, 10)
+        assert controller.lights["light.kitchen"].mode == Mode.MANUAL
+        kitchen.physical(on=False)
+        await hass.async_block_till_done()
+        await advance(hass, freezer, 10)
+
+
+async def test_scene_with_a_low_value_is_not_learned(
+    hass: HomeAssistant, lights: Lights, freezer: Any
+) -> None:
+    """A light that was at 1 % before does not have a minimum of 7 %."""
+    kitchen = lights["kitchen"]
+    controller = await setup_hcl(hass, kitchen=DARK)
+    tracker = controller.lights["light.kitchen"]
+    await advance(hass, freezer, 9 * 3600)
+    kitchen.physical(on=True)
+    await hass.async_block_till_done()
+    await advance(hass, freezer, 10)
+    assert tracker.mode == Mode.ADAPTIVE
+    for _ in range(3):
+        kitchen.physical(on=False)
+        await hass.async_block_till_done()
+        await advance(hass, freezer, 10)
+        kitchen.physical(on=True, brightness=18)
+        await hass.async_block_till_done()
+        await advance(hass, freezer, 10)
+        assert tracker.mode == Mode.MANUAL
+    assert tracker.floor is None
+
+
+async def test_dimming_right_after_a_large_change_is_manual(
+    hass: HomeAssistant, lights: Lights, freezer: Any
+) -> None:
+    """The light got there and was dimmed back: a hand, even between old and new."""
+    controller = await setup_hcl(hass, kitchen={"brightness": {"curve": "day", "range": [1, 30]}})
+    kitchen = lights["kitchen"]
+    kitchen.physical(on=True)
+    await hass.async_block_till_done()
+    await advance(hass, freezer, 10)
+    await hass.services.async_call(
+        "hcl",
+        "set_override",
+        {"entity_id": "switch.hcl_kitchen", "brightness": 90},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+    assert kitchen.brightness == 230
+    kitchen.physical(brightness=130)
+    await hass.async_block_till_done()
+    await advance(hass, freezer, 10)
+    assert controller.lights["light.kitchen"].mode == Mode.MANUAL
