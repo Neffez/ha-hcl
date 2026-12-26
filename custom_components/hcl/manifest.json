@@ -1,6 +1,9 @@
 {
   "domain": "hcl",
   "name": "Human Centric Lighting",
+  "categories": [
+    "lighting"
+  ],
   "codeowners": [
     "@Neffez"
   ],
