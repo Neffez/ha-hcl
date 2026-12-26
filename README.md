@@ -235,8 +235,9 @@ Node.js installed, the tests check that both agree. The editor is plain
 JavaScript without a build step.
 
 To release a version, set it in `manifest.json` and `pyproject.toml`, name the
-changelog's *Unreleased* section after it and push a tag such as `v0.3.0`; the
-release workflow publishes it with the changelog's text.
+changelog's *Unreleased* section after it, push to `main` and run the *Release*
+workflow there (or push a tag such as `v0.3.0`). It publishes the version with
+the changelog's text.
 
 ## License
 

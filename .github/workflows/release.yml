@@ -1,8 +1,11 @@
-# Pushing a tag such as v0.3.0 publishes that version. HACS and Home Assistant
-# show the changelog's section for it as the update's release notes.
+# Publishes the version in manifest.json with the changelog's section for it.
+# HACS and Home Assistant show that text as the update's release notes.
+# Start it by hand on main (Actions > Release > Run workflow), or push a tag
+# such as v0.3.0.
 name: Release
 
 on:
+  workflow_dispatch:
   push:
     tags: ["v*"]
 
@@ -11,15 +14,29 @@ permissions:
 
 jobs:
   release:
+    if: github.ref_type == 'tag' || github.ref_name == 'main'
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
-      - name: Take the notes from the changelog
-        run: python tools/release_notes.py "$GITHUB_REF_NAME" > notes.md
+      - name: Find the version and its notes
+        run: |
+          version="v$(python -c 'import json; print(json.load(open("custom_components/hcl/manifest.json"))["version"])')"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; fi
+          python tools/release_notes.py "$version" > notes.md
+          echo "VERSION=$version" >> "$GITHUB_ENV"
       - name: Publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
+        run: |
+          if gh release view "$VERSION" > /dev/null 2>&1; then
+            if [ "$GITHUB_REF_TYPE" != tag ]; then
+              echo "::error::$VERSION is published already; set a new version first"
+              exit 1
+            fi
+            gh release edit "$VERSION" --notes-file notes.md
+          else
+            gh release create "$VERSION" --target "$GITHUB_SHA" --title "$VERSION" --notes-file notes.md
+          fi
