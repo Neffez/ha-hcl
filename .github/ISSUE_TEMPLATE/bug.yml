@@ -1,0 +1,41 @@
+name: Something does not work
+description: A light does not do what its curve says, the editor fails, …
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: With the time of day, please. Did you use a wall switch, an app or an automation?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: HCL version
+    validations:
+      required: true
+  - type: input
+    id: ha
+    attributes:
+      label: Home Assistant version
+    validations:
+      required: true
+  - type: input
+    id: light
+    attributes:
+      label: Kind of light
+      placeholder: KNX with MDT DALI gateway, Hue, WiZ, …
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: hcl.yaml
+      description: The zone in question and its curves are enough. Leave out names you do not want to share.
+      render: yaml
+  - type: textarea
+    id: state
+    attributes:
+      label: Attributes of the zone's switch and log messages
+      description: "`switch.hcl_…` in the developer tools; its `lights` attribute shows whether a light counts as changed by hand."

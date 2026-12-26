@@ -1,0 +1,16 @@
+{
+  "services": {
+    "clear_override": {
+      "service": "mdi:lightbulb-auto"
+    },
+    "reload": {
+      "service": "mdi:reload"
+    },
+    "reset_manual": {
+      "service": "mdi:lightbulb-auto-outline"
+    },
+    "set_override": {
+      "service": "mdi:lightbulb-on"
+    }
+  }
+}

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>Human Centric Lighting: a bulb with the curve of a day in it</title>
+  <defs>
+    <linearGradient id="day" x1="62" x2="450" y1="0" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ff7a1f"/>
+      <stop offset=".26" stop-color="#ffc061"/>
+      <stop offset=".5" stop-color="#d9efff"/>
+      <stop offset=".74" stop-color="#ffc061"/>
+      <stop offset="1" stop-color="#ff7a1f"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#day)" d="M256 12C143 12 62 95 62 200c0 68 32 114 66 152 18 20 28 34 32 52h192c4-18 14-32 32-52 34-38 66-84 66-152C450 95 369 12 256 12Z"/>
+  <path fill="none" stroke="#2b1b33" stroke-width="30" stroke-linecap="round" d="M112 262C178 262 178 118 256 118s78 144 144 144"/>
+  <circle cx="256" cy="118" r="36" fill="#fff" stroke="#2b1b33" stroke-width="22"/>
+  <rect x="164" y="424" width="184" height="32" rx="16" fill="#7a5a86"/>
+  <rect x="192" y="468" width="128" height="32" rx="16" fill="#7a5a86"/>
+</svg>

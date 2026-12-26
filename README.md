@@ -1,11 +1,21 @@
+<img src="custom_components/hcl/brand/icon.png" alt="" width="96" align="right">
+
 # Human Centric Lighting (HCL) for Home Assistant
+
+[![Validate](https://github.com/Neffez/ha-hcl/actions/workflows/validate.yml/badge.svg)](https://github.com/Neffez/ha-hcl/actions/workflows/validate.yml)
+[![Release](https://img.shields.io/github/v/release/Neffez/ha-hcl)](https://github.com/Neffez/ha-hcl/releases)
+[![HACS](https://img.shields.io/badge/HACS-custom-41BDF5.svg)](https://hacs.xyz)
+[![License](https://img.shields.io/github/license/Neffez/ha-hcl)](LICENSE)
 
 Lights that follow the course of the day in brightness and colour temperature,
 built for KNX/DALI lights first. You shape the curves by dragging points on a
 page inside Home Assistant, and can try them on the real light while you do.
 
-> **Status: work in progress.** Tested with simulated lights and a real Home
-> Assistant, not yet over a longer time in a real house.
+![The editor: brightness and colour of the kitchen over a day](assets/editor.png)
+
+> **Early version.** Tested with simulated lights and in a real Home Assistant;
+> the first room of a real house has just started. Changes are listed in the
+> [changelog](CHANGELOG.md).
 
 ## Why another one?
 
@@ -28,10 +38,17 @@ Lights without such a buffer (Hue, WiZ) get their values with the
 
 ## Installation
 
-1. HACS → *Custom repositories* → `https://github.com/Neffez/ha-hcl`, type
-   *Integration*; install it and restart Home Assistant.
-2. *Settings → Devices & services → Add integration → Human Centric Lighting*.
+Needs Home Assistant 2026.5 or newer.
+
+1. [Open the repository in HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=Neffez&repository=ha-hcl&category=integration)
+   (or add `https://github.com/Neffez/ha-hcl` under *Custom repositories*, type
+   *Integration*), download it and restart Home Assistant.
+2. [Add the integration](https://my.home-assistant.io/redirect/config_flow_start/?domain=hcl):
+   *Settings → Devices & services → Add integration → Human Centric Lighting*.
 3. Open **HCL** in the sidebar (administrators only) and add your lights.
+
+If Adaptive Lighting or another integration controls the same lights, switch it
+off for them first.
 
 ## The editor
 
@@ -216,3 +233,11 @@ ruff check . && ruff format --check .
 `custom_components/hcl/frontend/model.js` is the same model for the editor; with
 Node.js installed, the tests check that both agree. The editor is plain
 JavaScript without a build step.
+
+To release a version, set it in `manifest.json` and `pyproject.toml`, name the
+changelog's *Unreleased* section after it and push a tag such as `v0.3.0`; the
+release workflow publishes it with the changelog's text.
+
+## License
+
+[MIT](LICENSE)
