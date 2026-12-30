@@ -11,7 +11,7 @@ import voluptuous as vol
 import yaml
 
 from custom_components.hcl.config import build_zones
-from custom_components.hcl.store import ConfigFile, ConfigFileError, check, parse, render
+from custom_components.hcl.store import ConfigFile, ConfigFileError, add, check, parse, render
 from custom_components.hcl.sun import AstralSun
 
 from .conftest import hcl_config
@@ -119,3 +119,60 @@ def test_parse_errors(text: str) -> None:
     """Broken text is reported, not raised as something else."""
     with pytest.raises(ConfigFileError):
         parse(text)
+
+
+def room(light: str, curve: str, **more: Any) -> dict[str, Any]:
+    """Return a zone with one light."""
+    return {"lights": [light], "brightness": {"curve": curve, "range": [1, 50]}, **more}
+
+
+def test_add_keeps_everything_and_adds_what_is_missing() -> None:
+    """An export of the whole house can be imported into one that has some rooms."""
+    base = check({**hcl_config(), "rhythm": {"wake": "07:15", "bed": "22:00"}})
+    other = [{"at": "10:00", "value": 5}, {"at": "18:00", "value": 90}]
+    new = check(
+        {
+            "rhythm": {"wake": "05:00", "bed": "21:00"},
+            "curves": {
+                "day": {"points": other},  # adjusted here since: ours counts
+                "evening": {"points": other},
+                "unused": {"points": other},
+            },
+            "zones": {
+                "kitchen": room("light.kitchen", "evening", name="Küche"),  # there already
+                "dining": room("light.table", "day", name="Tisch"),  # same key, another light
+                "stairs": room("light.stairs", "evening"),
+                "number": room(
+                    "light.other",
+                    "day",
+                    extra={"x": {"curve": "day", "entities": ["input_number.ratio"]}},
+                ),
+            },
+        }
+    )
+    result, added, skipped = add(base, new)
+    assert added == ["Tisch", "stairs"]
+    assert skipped == ["Küche", "number"]
+    assert result["rhythm"] == base["rhythm"]
+    assert result["curves"]["day"] == base["curves"]["day"]
+    assert set(result["curves"]) == {"day", "evening"}
+    assert list(result["zones"]) == ["kitchen", "dining", "dining_2", "stairs"]
+    assert {k: result["zones"][k] for k in base["zones"]} == base["zones"]
+    assert set(base["zones"]) == {"kitchen", "dining"}  # not changed in place
+    build(result)
+
+
+def test_add_twice_changes_nothing() -> None:
+    """Importing the same text again adds nothing."""
+    config = check(hcl_config())
+    result, added, skipped = add(config, config)
+    assert (result, added, len(skipped)) == (config, [], 2)
+
+
+def test_add_can_use_curves_that_are_there() -> None:
+    """The text needs no curves if its zones follow existing ones."""
+    result, added, _ = add(
+        check(hcl_config()), check({"zones": {"stairs": room("light.stairs", "day")}})
+    )
+    assert added == ["stairs"]
+    build(result)

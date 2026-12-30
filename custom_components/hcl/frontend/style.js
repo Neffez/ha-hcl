@@ -11,7 +11,7 @@ p{margin:0;max-width:70ch}.soft{color:var(--soft)}.small{font-size:14px}.alert{c
 label,legend{font-size:14px;color:var(--soft);display:block}fieldset{border:0;margin:0;padding:0}
 input,select,button,textarea{font:inherit;color:inherit}
 input[type=time],input[type=date],input[type=number],input[type=text],select,textarea{font-size:16px;height:44px;width:100%;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
-input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--acc)}input[type=checkbox]{width:20px;height:20px;margin:0;accent-color:var(--primary-color,#03a9f4)}
+input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--acc)}input[type=checkbox],input[type=radio]{flex:none;width:20px;height:20px;margin:0;accent-color:var(--primary-color,#03a9f4)}
 button{cursor:pointer;min-height:44px;padding:0 14px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
 button.main{background:var(--primary-color,#03a9f4);border-color:transparent;color:var(--text-primary-color,#fff);font-weight:500}
 button.icon{width:44px;padding:0;font-size:22px;line-height:1}

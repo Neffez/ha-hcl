@@ -7,6 +7,14 @@ change the configuration.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-30
+
+### Added
+
+- **Import adds instead of replacing.** Pasting a configuration into the editor
+  now adds the lights that are missing; lights and curves that are there already
+  stay as they are. Replacing everything is still possible.
+
 ## [0.3.0] - 2026-12-26
 
 First release.
@@ -34,5 +42,6 @@ First release.
   the times for getting up and going to bed, which automations can set.
 - `tools/al_to_hcl.py` translates an Adaptive Lighting configuration.
 
-[Unreleased]: https://github.com/Neffez/ha-hcl/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Neffez/ha-hcl/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Neffez/ha-hcl/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Neffez/ha-hcl/releases/tag/v0.3.0

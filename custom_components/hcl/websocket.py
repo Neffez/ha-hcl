@@ -10,9 +10,9 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
 
-from .const import BRIGHTNESS, DOMAIN, KELVIN
+from .const import BRIGHTNESS, CONF_NAME, CONF_ZONES, DOMAIN, KELVIN
 from .runtime import ConfigConflictError, HclRuntime
-from .store import ConfigFileError, parse, render
+from .store import ConfigFileError, add, check, parse, render
 
 ERR_INVALID = "invalid_config"
 ERR_CONFLICT = "conflict"
@@ -90,7 +90,12 @@ async def ws_save(
 
 
 @websocket_api.websocket_command(
-    {vol.Required("type"): "hcl/config/parse", vol.Required("text"): str}
+    {
+        vol.Required("type"): "hcl/config/parse",
+        vol.Required("text"): str,
+        # add the text's zones to this configuration instead of replacing it
+        vol.Optional("add_to"): dict,
+    }
 )
 @websocket_api.require_admin
 @websocket_api.async_response
@@ -102,11 +107,18 @@ async def ws_parse(
         return
     try:
         config = await hass.async_add_executor_job(parse, msg["text"])
+        added = [zone.get(CONF_NAME, key) for key, zone in config[CONF_ZONES].items()]
+        skipped: list[str] = []
+        if "add_to" in msg:
+            config, added, skipped = add(check(msg["add_to"]), config)
         await runtime.async_build(config)
     except ConfigFileError as err:
         connection.send_error(msg["id"], ERR_INVALID, str(err))
         return
-    connection.send_result(msg["id"], {"config": config, "text": render(config)})
+    connection.send_result(
+        msg["id"],
+        {"config": config, "text": render(config), "added": added, "skipped": skipped},
+    )
 
 
 @websocket_api.websocket_command(

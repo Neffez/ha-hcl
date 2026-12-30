@@ -1,6 +1,6 @@
 [project]
 name = "ha-hcl"
-version = "0.3.0"
+version = "0.4.0"
 license = "MIT"
 description = "Lightweight human centric lighting for Home Assistant, built for KNX/DALI"
 requires-python = ">=3.13"

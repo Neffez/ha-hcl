@@ -257,6 +257,19 @@ async def test_parse(editor: Editor) -> None:
     assert (await editor.get())["config"] == check(config)
 
 
+async def test_parse_and_add(editor: Editor) -> None:
+    """Pasted zones are added to what the editor has, saved or not."""
+    draft = hcl_config(kitchen={"name": "Ungespeichert"})
+    text = "zones: {s: {name: Treppe, lights: light.stairs, brightness: {curve: CURVE}}}"
+    answer = await editor.send("config/parse", text=text.replace("CURVE", "day"), add_to=draft)
+    result = answer["result"]
+    assert (result["added"], result["skipped"]) == (["Treppe"], [])
+    assert list(result["config"]["zones"]) == ["kitchen", "dining", "s"]
+    assert result["config"]["zones"]["kitchen"]["name"] == "Ungespeichert"
+    answer = await editor.send("config/parse", text=text.replace("CURVE", "nope"), add_to=draft)
+    assert "unknown curve 'nope'" in answer["error"]["message"]
+
+
 # --- preview -----------------------------------------------------------------------------
 
 

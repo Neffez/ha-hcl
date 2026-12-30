@@ -17,7 +17,18 @@ from homeassistant.util.file import write_utf8_file_atomic
 from voluptuous.humanize import humanize_error
 
 from .config import HCL_SCHEMA
-from .const import DOMAIN
+from .const import (
+    CONF_BRIGHTNESS,
+    CONF_CURVE,
+    CONF_CURVES,
+    CONF_ENTITIES,
+    CONF_EXTRA,
+    CONF_KELVIN,
+    CONF_LIGHTS,
+    CONF_NAME,
+    CONF_ZONES,
+    DOMAIN,
+)
 
 HEADER = """\
 # Human Centric Lighting. Written by the HCL editor; comments are not kept.
@@ -87,6 +98,52 @@ def check(raw: Any) -> dict[str, Any]:
         return HCL_SCHEMA(raw)
     except vol.Invalid as err:
         raise ConfigFileError(humanize_error(raw, err)) from err
+
+
+def _entities(zone: dict[str, Any]) -> set[str]:
+    """Everything a zone controls."""
+    extra = zone.get(CONF_EXTRA, {}).values()
+    return {*zone[CONF_LIGHTS], *(e for channel in extra for e in channel[CONF_ENTITIES])}
+
+
+def _channels(zone: dict[str, Any]) -> list[dict[str, Any]]:
+    main = [zone[key] for key in (CONF_BRIGHTNESS, CONF_KELVIN) if key in zone]
+    return [*main, *zone.get(CONF_EXTRA, {}).values()]
+
+
+def _free(name: str, taken: dict[str, Any]) -> str:
+    number, found = 2, name
+    while found in taken:
+        found = f"{name}_{number}"
+        number += 1
+    return found
+
+
+def add(base: dict[str, Any], new: dict[str, Any]) -> tuple[dict[str, Any], list[str], list[str]]:
+    """Add what ``base`` does not have yet; return the result and zone names.
+
+    Everything in ``base`` stays as it is. A zone with a light that ``base``
+    controls already is left out. A curve ``base`` has already is used as it is
+    there, so a room that is added follows the curves that were adjusted since.
+    Both arguments are checked configurations. The names are those of the zones
+    that were added, and of those that were left out.
+    """
+    curves, zones = dict(base[CONF_CURVES]), dict(base[CONF_ZONES])
+    used = {entity for zone in zones.values() for entity in _entities(zone)}
+    added, skipped = [], []
+    for key, zone in new[CONF_ZONES].items():
+        name = zone.get(CONF_NAME, key)
+        if used & _entities(zone):
+            skipped.append(name)
+            continue
+        used |= _entities(zone)
+        zones[_free(key, zones)] = zone
+        added.append(name)
+        for channel in _channels(zone):
+            curve = channel[CONF_CURVE]
+            if curve not in curves and curve in new[CONF_CURVES]:
+                curves[curve] = new[CONF_CURVES][curve]
+    return {**base, CONF_CURVES: curves, CONF_ZONES: zones}, added, skipped
 
 
 def render(config: dict[str, Any]) -> str:

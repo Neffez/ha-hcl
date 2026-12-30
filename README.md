@@ -63,6 +63,8 @@ off for them first.
   the year; the editor stops them where they would not.
 - **Show on the light** puts the values of the chosen time on the real light
   and puts everything back afterwards.
+- **Import** takes a configuration as text and adds the lights that are missing.
+  What is there already stays as it is, unless you choose to replace everything.
 - **Save** writes `hcl.yaml` and applies it at once, without a restart. Lights
   someone changed by hand stay as they are.
 

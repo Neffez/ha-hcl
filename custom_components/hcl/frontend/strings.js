@@ -112,9 +112,17 @@ const en = {
   apply: "Apply",
   cancel: "Cancel",
   importTitle: "Import a configuration",
-  importHelp: "Paste a configuration (YAML). It replaces everything here, but is only used after you save.",
+  importHelp: "Paste a configuration (YAML). It is only used after you save.",
+  importAdd: "Add what is missing",
+  importAddHelp: "Lights and curves that are here already stay as they are.",
+  importReplace: "Replace everything",
+  importReplaceHelp: "Everything here goes, including the times to get up and go to bed.",
   importFailed: "This does not work: {error}",
   importDone: "Imported. Have a look and save.",
+  importAdded: "Added: {names}. Have a look and save.",
+  importSkipped: "Left as they are: {names}.",
+  importNothing: "Nothing to add, all of these lights are here already: {names}.",
+  importEmpty: "There are no lights in this text.",
 };
 
 const de = {
@@ -229,9 +237,17 @@ const de = {
   apply: "Übernehmen",
   cancel: "Abbrechen",
   importTitle: "Konfiguration importieren",
-  importHelp: "Füge eine Konfiguration (YAML) ein. Sie ersetzt hier alles, wirkt aber erst nach dem Speichern.",
+  importHelp: "Füge eine Konfiguration (YAML) ein. Sie wirkt erst nach dem Speichern.",
+  importAdd: "Fehlendes ergänzen",
+  importAddHelp: "Leuchten und Kurven, die es hier schon gibt, bleiben, wie sie sind.",
+  importReplace: "Alles ersetzen",
+  importReplaceHelp: "Alles hier geht verloren, auch die Zeiten für Aufstehen und Schlafen.",
   importFailed: "Das geht nicht: {error}",
   importDone: "Importiert. Schau sie dir an und speichere.",
+  importAdded: "Ergänzt: {names}. Schau es dir an und speichere.",
+  importSkipped: "Unverändert: {names}.",
+  importNothing: "Nichts zu ergänzen, diese Leuchten gibt es hier schon: {names}.",
+  importEmpty: "In diesem Text sind keine Leuchten.",
 };
 
 export const LANGUAGES = { en, de };

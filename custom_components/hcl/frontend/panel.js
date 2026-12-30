@@ -52,6 +52,7 @@ const PAGE = (t) => `
   </div>
   <p id="sunline" class="soft small" style="margin-top:8px"></p><p id="houseNote" class="alert" role="status"></p>
 </div></section>
+<div class="band" id="importBox" style="padding-block:0 12px"><p id="importResult" class="in" role="status" style="font-weight:500"></p></div>
 <section class="band" id="empty"><div class="in"><h2>${t("emptyTitle")}</h2><p class="soft">${t("emptyText")}</p><div class="row" style="margin-top:12px"><button class="main" data-do="addZone">${t("addZone")}</button><button data-do="import">${t("import")}</button></div></div></section>
 <div id="work">
 <section class="band night"><div class="in">
@@ -83,7 +84,7 @@ const PAGE = (t) => `
 <section class="band"><div class="in row"><button data-do="import">${t("import")}</button></div></section>
 </div></div>
 <dialog id="zoneDialog"></dialog>
-<dialog id="importDialog"><form method="dialog"><h2>${t("importTitle")}</h2><p class="soft">${t("importHelp")}</p><textarea id="importText" aria-label="YAML" spellcheck="false"></textarea><p id="importNote" class="small alert" role="status"></p><div class="end"><button value="cancel" formnovalidate>${t("cancel")}</button><button id="importGo" class="main" type="button">${t("apply")}</button></div></form></dialog>
+<dialog id="importDialog"><form method="dialog"><h2>${t("importTitle")}</h2><p class="soft">${t("importHelp")}</p><textarea id="importText" aria-label="YAML" spellcheck="false"></textarea><div id="importMode"><label class="check"><input type="radio" name="mode" id="importAdd" checked> <span>${t("importAdd")}<br><span class="soft small">${t("importAddHelp")}</span></span></label><label class="check"><input type="radio" name="mode" id="importReplace"> <span>${t("importReplace")}<br><span class="soft small">${t("importReplaceHelp")}</span></span></label></div><p id="importNote" class="small alert" role="status"></p><div class="end"><button value="cancel" formnovalidate>${t("cancel")}</button><button id="importGo" class="main" type="button">${t("apply")}</button></div></form></dialog>
 <dialog id="askDialog"><form method="dialog"><p id="askText"></p><div class="end"><button value="cancel">${t("cancel")}</button><button value="ok" class="main">OK</button></div></form></dialog>`;
 
 class HclPanel extends HTMLElement {
@@ -975,6 +976,7 @@ class HclPanel extends HTMLElement {
       this.#notice("");
       this.#draw();
       this.$("state").textContent = this.#dirty() ? this.t("unsaved") : this.t("saved");
+      this.$("importResult").textContent = "";
     } catch (error) {
       this.#notice(
         error.code === "conflict" ? this.t("conflict") : this.t("saveFailed", { error: error.message }),
@@ -986,15 +988,30 @@ class HclPanel extends HTMLElement {
   #import() {
     this.$("importText").value = "";
     this.$("importNote").textContent = "";
+    this.$("importAdd").checked = true;
+    this.$("importMode").hidden = !Object.keys(this.#config.zones).length;
     this.$("importDialog").showModal();
   }
 
   async #importText() {
+    const adding = !this.$("importMode").hidden && this.$("importAdd").checked;
+    let done = this.t("importDone");
     try {
-      const { config } = await this.#hass.callWS({
+      const { config, added, skipped } = await this.#hass.callWS({
         type: "hcl/config/parse",
         text: this.$("importText").value,
+        ...(adding ? { add_to: model.writeConfig(session.config) } : {}),
       });
+      if (adding && !added.length) {
+        this.$("importNote").textContent = skipped.length
+          ? this.t("importNothing", { names: skipped.join(", ") })
+          : this.t("importEmpty");
+        return;
+      }
+      if (adding) {
+        done = this.t("importAdded", { names: added.join(", ") });
+        if (skipped.length) done += ` ${this.t("importSkipped", { names: skipped.join(", ") })}`;
+      }
       this.#remember();
       session.config = model.readConfig(config);
     } catch (error) {
@@ -1004,7 +1021,9 @@ class HclPanel extends HTMLElement {
     this.$("importDialog").close();
     this.#fixSelection();
     this.#draw();
-    if (this.#dirty()) this.$("state").textContent = this.t("importDone");
+    if (!this.#dirty()) return;
+    this.$("importResult").textContent = done;
+    this.$("importBox").scrollIntoView({ block: "center" });
   }
 
   /* --- preview on the real light ----------------------------------------------------------- */
